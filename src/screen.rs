@@ -10,7 +10,7 @@ use windows_sys::{
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*, GdiPlus as gp},
-        System::{DataExchange::*, SystemInformation::GetLocalTime},
+        System::{DataExchange::*, Memory::*, SystemInformation::GetLocalTime},
         UI::{Shell::*, WindowsAndMessaging::*},
     },
 };
@@ -270,26 +270,69 @@ fn save_or_load(file: &Path, bitmap: Option<Bitmap>) -> Outcome<Bitmap> {
     }
 }
 
-fn copy_bitmap(owner: usize, image: Bitmap) -> bool {
+fn copy_bitmap(owner: usize, image: &Bitmap) -> bool {
     unsafe {
-        if image.0.is_null() {
+        let mut info = BITMAP::default();
+        if GetObjectW(
+            image.0,
+            size_of::<BITMAP>() as i32,
+            (&mut info as *mut BITMAP).cast(),
+        ) == 0
+        {
             return false;
         }
-        for i in 0..8 {
+        let (w, h) = (info.bmWidth, info.bmHeight);
+        let header = size_of::<BITMAPINFOHEADER>();
+        let stride = (w as usize * 3 + 3) & !3;
+        let memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, header + stride * h as usize);
+        let ptr = GlobalLock(memory);
+        if ptr.is_null() {
+            GlobalFree(memory);
+            return false;
+        }
+        let mut dib = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: header as u32,
+                biWidth: w,
+                biHeight: h,
+                biPlanes: 1,
+                biBitCount: 24,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let dc = GetDC(null_mut());
+        let rows = GetDIBits(
+            dc,
+            image.0,
+            0,
+            h as u32,
+            ptr.add(header),
+            &mut dib,
+            DIB_RGB_COLORS,
+        );
+        ReleaseDC(null_mut(), dc);
+        ptr.cast::<BITMAPINFOHEADER>().write(dib.bmiHeader);
+        GlobalUnlock(memory);
+        if rows != h {
+            GlobalFree(memory);
+            return false;
+        }
+        for _ in 0..8 {
             if OpenClipboard(owner as HWND) != 0 {
+                // CF_DIB is independent of the process that owns the source HBITMAP.
+                let ok = EmptyClipboard() != 0 && !SetClipboardData(8, memory).is_null();
+                CloseClipboard();
+                if ok {
+                    return true;
+                }
                 break;
-            }
-            if i == 7 {
-                return false;
             }
             std::thread::sleep(std::time::Duration::from_millis(8));
         }
-        let success = EmptyClipboard() != 0 && !SetClipboardData(2, image.0).is_null();
-        if success {
-            std::mem::forget(image);
-        }
-        CloseClipboard();
-        success
+        GlobalFree(memory);
+        false
     }
 }
 
@@ -358,8 +401,7 @@ impl Shot {
         save_or_load(file, Some(self.0)).map(drop)
     }
     pub fn copy(&self, owner: usize) -> bool {
-        let clone = unsafe { CopyImage(self.0 .0, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION) };
-        copy_bitmap(owner, Bitmap(clone))
+        copy_bitmap(owner, &self.0)
     }
 }
 
@@ -375,7 +417,7 @@ pub fn snapshot(target: Target, path: &Path, clipboard: Option<usize>) -> Outcom
         Some(grab(area)?)
     };
     let image = save_or_load(path, bitmap)?;
-    Ok(clipboard.is_some_and(|hwnd| copy_bitmap(hwnd, image)))
+    Ok(clipboard.is_some_and(|hwnd| copy_bitmap(hwnd, &image)))
 }
 
 #[cfg(test)]
