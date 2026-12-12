@@ -115,7 +115,7 @@ fn notify(hwnd: usize, tx: &Sender<Event>, event: Event) {
 impl App {
     fn size(&self) -> (i32, i32) {
         match self.phase {
-            Phase::Recording(..) => (228, 54),
+            Phase::Recording(..) => (336, 54),
             Phase::Review => (420, 352),
             Phase::Busy(_) => (420, 176),
             Phase::Ready if self.video => (420, 480),
@@ -183,6 +183,7 @@ impl App {
             let sound = self.sound;
             let rate = self.rate;
             let stop = Arc::new(AtomicBool::new(false));
+            self.win.enable_stop(true);
             self.phase = Phase::Recording(stop.clone(), None);
             self.show(true);
             unsafe {
@@ -210,6 +211,7 @@ impl App {
     fn stop(&mut self) {
         if let Phase::Recording(stop, _) = &self.phase {
             stop.store(true, Ordering::Release);
+            self.win.enable_stop(false);
             unsafe {
                 KillTimer(self.win.handle, 1);
             }
@@ -264,6 +266,7 @@ impl App {
             KillTimer(self.win.handle, 1);
             KillTimer(self.win.handle, 2);
         }
+        self.win.enable_stop(false);
         self.status.clear();
         let result = match event {
             Event::Started => return,
@@ -486,6 +489,7 @@ fn main() {
             let mut action = None;
             match msg.message {
                 CLOSE => action = Some(Action::Exit),
+                WM_HOTKEY if msg.wParam == 3 => app.stop(),
                 WM_HOTKEY => app.hotkey(),
                 WAKE if msg.wParam == 1 => {
                     if IsWindowVisible(hwnd) != 0 {

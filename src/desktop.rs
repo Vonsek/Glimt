@@ -59,6 +59,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
 pub struct Window {
     pub handle: HWND,
     pub shortcut: &'static str,
+    pub stop_key: bool,
     key: Option<crate::hotkey::Shortcut>,
     tray: NOTIFYICONDATAW,
     gdip: usize,
@@ -159,9 +160,25 @@ impl Window {
                 handle,
                 shortcut,
                 key,
+                stop_key: false,
                 tray,
                 gdip,
             }))
+        }
+    }
+    pub fn enable_stop(&mut self, active: bool) {
+        unsafe {
+            if active && !self.stop_key {
+                self.stop_key = RegisterHotKey(
+                    self.handle,
+                    3,
+                    MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
+                    VK_F10 as u32,
+                ) != 0;
+            } else if !active && self.stop_key {
+                UnregisterHotKey(self.handle, 3);
+                self.stop_key = false;
+            }
         }
     }
     pub fn has_tray(&self) -> bool {
@@ -357,6 +374,7 @@ impl Drop for Window {
     fn drop(&mut self) {
         unsafe {
             Shell_NotifyIconW(NIM_DELETE, &self.tray);
+            self.enable_stop(false);
             drop(self.key.take());
             UnregisterHotKey(self.handle, 2);
             DestroyWindow(self.handle);

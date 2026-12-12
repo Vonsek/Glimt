@@ -364,7 +364,7 @@ impl Canvas {
             self.text((294, y + 53, 106, 32), "Show file  ↗", 13, MINT, 600, true);
         } else {
             let note = if video {
-                "Full resolution MP4  ·  Choose format after recording"
+                "Stop in game with Ctrl + Shift + F10"
             } else {
                 "PNG  ·  Save and copy to clipboard"
             };
@@ -457,9 +457,24 @@ impl Canvas {
                 .unwrap_or_else(|| "Starting".into());
             self.fill((16, 21, 12, 12), 6, RED);
             self.text((39, 0, 80, 54), &label, 16, TEXT, 600, false);
-            self.button(Action::Stop, (116, 8, 104, 38), RED);
-            self.fill((130, 22, 10, 10), 2, 0x391317);
-            self.text((149, 8, 69, 38), "Stop", 14, 0x391317, 650, false);
+            self.button(Action::Stop, (110, 8, 218, 38), RED);
+            self.fill((124, 22, 10, 10), 2, 0x391317);
+            self.text(
+                (139, 8, 182, 38),
+                if app.win.stop_key {
+                    "Stop  ·  Ctrl + Shift + F10"
+                } else {
+                    match app.win.shortcut {
+                        "System tray" => "Stop",
+                        "Print Screen" => "Stop  ·  Print Screen",
+                        _ => "Stop  ·  Ctrl + Shift + F9",
+                    }
+                },
+                14,
+                0x391317,
+                650,
+                true,
+            );
             return;
         }
         self.header(app.win.shortcut);
