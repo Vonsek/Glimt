@@ -1,4 +1,4 @@
-use crate::media::{encoder, io, run, Outcome};
+use crate::media::{encoder, run, Outcome};
 use std::{
     fs,
     os::windows::ffi::OsStrExt,
@@ -156,7 +156,7 @@ pub fn windows() -> Choices {
     list
 }
 
-pub fn new_path(video: bool) -> Outcome<PathBuf> {
+pub fn new_path(video: bool, custom: Option<&Path>) -> Outcome<PathBuf> {
     let mut path = [0u16; 260];
     let (dir, ext) = if video {
         (CSIDL_MYVIDEO, "mp4")
@@ -166,15 +166,24 @@ pub fn new_path(video: bool) -> Outcome<PathBuf> {
     let mut t = SYSTEMTIME::default();
     unsafe {
         GetLocalTime(&mut t);
-        if SHGetFolderPathW(null_mut(), dir as i32, null_mut(), 0, path.as_mut_ptr()) < 0 {
+        if custom.is_none()
+            && SHGetFolderPathW(null_mut(), dir as i32, null_mut(), 0, path.as_mut_ptr()) < 0
+        {
             return Err("Could not locate the Windows media folder.".into());
         }
     }
-    let folder = PathBuf::from(String::from_utf16_lossy(
-        &path[..path.iter().position(|v| *v == 0).unwrap_or(path.len())],
-    ))
-    .join("Glimt");
-    fs::create_dir_all(&folder).map_err(io)?;
+    let folder = custom.map(Path::to_owned).unwrap_or_else(|| {
+        PathBuf::from(String::from_utf16_lossy(
+            &path[..path.iter().position(|v| *v == 0).unwrap_or(path.len())],
+        ))
+        .join("Glimt")
+    });
+    fs::create_dir_all(&folder).map_err(|e| {
+        format!(
+            "Cannot save to {}. Choose another folder.\n{e}",
+            folder.display()
+        )
+    })?;
     let dest = folder.join(format!(
         "Glimt {:04}-{:02}-{:02} {:02}.{:02}.{:02}-{:03}.{ext}",
         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds

@@ -260,7 +260,22 @@ impl Canvas {
                 );
             }
         }
-        let y = if video { 282 } else { 214 };
+        let mut y = if video { 276 } else { 216 };
+        self.button(Action::Folder, (20, y, 380, 42), PANEL);
+        self.icon((28, y, 36, 42), "\u{e8b7}", 17, SOFT);
+        self.text((70, y, 64, 42), "Save to", 14, SOFT, 600, false);
+        let folder = app
+            .folder
+            .as_deref()
+            .map(|p| p.to_string_lossy())
+            .unwrap_or(if video {
+                "Videos\\Glimt".into()
+            } else {
+                "Pictures\\Glimt".into()
+            });
+        self.text((135, y, 216, 42), &folder, 14, TEXT, 400, false);
+        self.icon((354, y, 40, 42), "\u{e70d}", 13, SOFT);
+        y = if video { 334 } else { 266 };
         self.button(Action::Start, (20, y, 380, 48), MINT);
         if video {
             self.fill((137, y + 17, 14, 14), 7, INK);

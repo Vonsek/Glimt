@@ -35,6 +35,7 @@ enum Action {
     Photo,
     Video,
     Source,
+    Folder,
     Mic,
     System,
     Start,
@@ -86,6 +87,7 @@ struct App {
     sound: Sound,
     review: Option<Review>,
     image: Option<PathBuf>,
+    folder: Option<PathBuf>,
     status: String,
     tx: Sender<Event>,
     hover: Option<Action>,
@@ -107,8 +109,8 @@ impl App {
             Phase::Recording(..) => (228, 54),
             Phase::Review => (420, 352),
             Phase::Busy(_) => (420, 176),
-            Phase::Ready if self.video => (420, 374),
-            Phase::Ready => (420, 306),
+            Phase::Ready if self.video => (420, 426),
+            Phase::Ready => (420, 358),
         }
     }
     fn show(&mut self, center: bool) {
@@ -122,7 +124,7 @@ impl App {
         self.paint();
     }
     fn start(&mut self) -> Outcome<()> {
-        let file = new_path(self.video)?;
+        let file = new_path(self.video, self.folder.as_deref())?;
         let source = self.source.0;
         source.bounds()?;
         self.image = None;
@@ -288,6 +290,11 @@ impl App {
                 self.show(false);
             }
             Action::System => self.sound.desktop = !self.sound.desktop,
+            Action::Folder => {
+                if let Some(folder) = glimt::storage::choose(self.win.handle as usize)? {
+                    self.folder = Some(folder);
+                }
+            }
             Action::Mic => self.sound.mic = !self.sound.mic,
             Action::Start => self.start()?,
             Action::Stop => self.stop(),
@@ -361,6 +368,10 @@ fn main() {
             return;
         }
     };
+    let folder = glimt::storage::load().unwrap_or_else(|e| {
+        win.alert(&e);
+        None
+    });
     let (tx, rx) = mpsc::channel();
     let mut app = App {
         win,
@@ -374,6 +385,7 @@ fn main() {
         sound: Sound::default(),
         review: None,
         image: None,
+        folder,
         status: String::new(),
         hits: Vec::new(),
         hover: None,

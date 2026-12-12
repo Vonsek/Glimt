@@ -88,7 +88,7 @@ fn main() {
         .nth(1)
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("target/release/glimt.exe"));
-    let folder = new_path(true).unwrap().parent().unwrap().to_owned();
+    let folder = new_path(true, None).unwrap().parent().unwrap().to_owned();
     let files = || {
         fs::read_dir(&folder)
             .unwrap()
@@ -133,7 +133,7 @@ fn main() {
     snap("record");
     press(hwnd, 105, 240);
     press(hwnd, 312, 240);
-    press(hwnd, 211, 301);
+    press(hwnd, 211, 357);
     let bar = rect(hwnd);
     assert!(bar.bottom - bar.top < 180);
     let mut affinity = 0;
