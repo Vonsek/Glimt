@@ -33,7 +33,7 @@ struct Overlay {
     desktop: Area,
     base: Surface,
     canvas: Surface,
-    black: Surface,
+    previous: Option<Area>,
     bar: Toolbar,
     editor: Editor,
 }
@@ -52,7 +52,6 @@ impl Overlay {
         win.hide();
         let base = Surface::freeze(desktop)?;
         let canvas = Surface::blank(desktop.w, desktop.h)?;
-        let black = Surface::blank(1, 1)?;
         let (monitor, area) = monitors()
             .into_iter()
             .filter_map(|(m, _)| m.bounds().ok().map(|r| (m, r)))
@@ -64,7 +63,6 @@ impl Overlay {
             if let glimt::screen::Target::Monitor(id) = monitor {
                 GetDpiForMonitor(id as _, MDT_EFFECTIVE_DPI, &mut dpi, &mut y_dpi);
             }
-            PatBlt(black.dc, 0, 0, 1, 1, BLACKNESS);
             let hwnd = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
                 CLASS,
@@ -89,29 +87,58 @@ impl Overlay {
                 desktop,
                 base,
                 canvas,
-                black,
+                previous: None,
                 bar,
                 editor,
             })
         }
     }
 
-    fn compose(&self, preview: bool) {
+    fn compose(&mut self, preview: bool) {
         let c = self.canvas.dc;
         let r = self.editor.area();
         let frame = self.editor.frame;
         unsafe {
+            let previous = self.previous;
+            let toolbar = self.bar.bounds();
+            let full = previous.is_none() || self.editor.selection.is_none();
+            let expanded = |r: Area| Area {
+                x: r.x - 3,
+                y: r.y - 3,
+                w: r.w + 6,
+                h: r.h + 6,
+            };
             if preview {
-                BitBlt(c, 0, 0, frame.w, frame.h, self.base.dc, 0, 0, SRCCOPY);
-                if self.editor.selection.is_some() || self.editor.marks.is_empty() {
-                    let blend = BLENDFUNCTION {
-                        SourceConstantAlpha: 74,
-                        ..Default::default()
-                    };
-                    GdiAlphaBlend(c, 0, 0, frame.w, frame.h, self.black.dc, 0, 0, 1, 1, blend);
+                // Darken only the old crop and toolbar when editing. No stretched full-desktop blend per stroke.
+                let shade = |a: Area| {
+                    PatBlt(c, a.x, a.y, a.w, a.h, BLACKNESS);
+                    GdiAlphaBlend(
+                        c,
+                        a.x,
+                        a.y,
+                        a.w,
+                        a.h,
+                        self.base.dc,
+                        a.x,
+                        a.y,
+                        a.w,
+                        a.h,
+                        BLENDFUNCTION {
+                            SourceConstantAlpha: 181,
+                            ..Default::default()
+                        },
+                    );
+                };
+                if full {
+                    shade(frame);
+                } else {
+                    if let Some(old) = previous.filter(|old| *old != r) {
+                        shade(expanded(old));
+                    }
+                    shade(toolbar);
                 }
             }
-            if !preview || self.editor.selection.is_some() {
+            if !preview || self.editor.selection.is_some() || !self.editor.marks.is_empty() {
                 BitBlt(c, r.x, r.y, r.w, r.h, self.base.dc, r.x, r.y, SRCCOPY);
             }
             markup::marks(c, &self.editor, self.bar.scale, preview);
@@ -134,7 +161,19 @@ impl Overlay {
                 }
                 self.bar.draw(c, &self.editor);
                 let out = GetDC(self.hwnd);
-                BitBlt(out, 0, 0, frame.w, frame.h, c, 0, 0, SRCCOPY);
+                let refresh = |a: Area| {
+                    BitBlt(out, a.x, a.y, a.w, a.h, c, a.x, a.y, SRCCOPY);
+                };
+                if full {
+                    refresh(frame);
+                } else {
+                    if let Some(old) = previous.filter(|old| *old != r) {
+                        refresh(expanded(old));
+                    }
+                    refresh(expanded(r));
+                    refresh(toolbar);
+                }
+                self.previous = self.editor.selection;
                 ReleaseDC(self.hwnd, out);
             }
         }
@@ -147,7 +186,7 @@ impl Overlay {
             ..r
         }
     }
-    fn save(&self) -> Outcome<Finish> {
+    fn save(&mut self) -> Outcome<Finish> {
         self.compose(false);
         self.canvas.cut(self.editor.area()).map(Finish::Capture)
     }
@@ -271,7 +310,9 @@ impl Overlay {
                             return Ok(Finish::Region(self.absolute()));
                         }
                     }
-                    REDRAW if msg.hwnd == hwnd => {}
+                    REDRAW if msg.hwnd == hwnd => {
+                        self.previous = None;
+                    }
                     WM_SETCURSOR | REDRAW | WAKE => continue,
                     _ => {
                         DispatchMessageW(&msg);

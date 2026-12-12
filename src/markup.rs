@@ -65,6 +65,14 @@ impl Toolbar {
             hidden: false,
         }
     }
+    pub fn bounds(&self) -> Area {
+        Area {
+            x: self.left - 1,
+            y: self.top - 1,
+            w: (self.width() as f32 * self.scale).ceil() as i32 + 3,
+            h: (96. * self.scale).ceil() as i32 + 3,
+        }
+    }
     fn width(&self) -> i32 {
         self.buttons
             .last()

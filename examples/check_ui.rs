@@ -153,9 +153,9 @@ fn main() {
             null(),
             WS_POPUP | WS_VISIBLE | 6,
             x + d.x - 10,
-            y + d.y - 10,
-            660,
-            380,
+            d.y,
+            main_width + 350,
+            y + 390,
             null_mut(),
             null_mut(),
             null_mut(),
@@ -189,6 +189,17 @@ fn main() {
     unsafe {
         DestroyWindow(stub);
     }
+    snapshot(
+        Target::Region(Area {
+            x: left + d.x - 4,
+            y: top + d.y - 4,
+            w: bar_width + 8,
+            h: (98. * scale) as i32 + 8,
+        }),
+        Path::new("target/ui-toolbar.png"),
+        None,
+    )
+    .unwrap();
     let tool = |offset: f32| {
         let p = point(left + (offset * scale) as i32, top + (26. * scale) as i32);
         unsafe {
@@ -231,6 +242,7 @@ fn main() {
     }
     until(|| unsafe { GetClipboardSequenceNumber() } != seq);
     println!("Enter to clipboard {:?}", save.elapsed());
+    let mut clipboard = vec![0u8; 640 * 360 * 3];
     unsafe {
         until(|| OpenClipboard(null_mut()) != 0);
         println!(
@@ -254,8 +266,35 @@ fn main() {
             ),
             0
         );
-        CloseClipboard();
         assert_eq!((info.bmWidth, info.bmHeight), (640, 360));
+        let dc = GetDC(null_mut());
+        let mut dib = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: 640,
+                biHeight: -360,
+                biPlanes: 1,
+                biBitCount: 24,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let rows = GetDIBits(
+            dc,
+            bitmap,
+            0,
+            360,
+            clipboard.as_mut_ptr().cast(),
+            &mut dib,
+            DIB_RGB_COLORS,
+        );
+        ReleaseDC(null_mut(), dc);
+        CloseClipboard();
+        assert_eq!(rows, 360);
+        for px in clipboard.as_chunks_mut::<3>().0 {
+            px.swap(0, 2);
+        }
     }
     until(|| !files().is_empty());
     wait(350);
@@ -276,6 +315,8 @@ fn main() {
         .output()
         .unwrap();
     assert_eq!(decoded.stdout.len(), 640 * 360 * 3);
+    assert!(decoded.stdout == clipboard, "Clipboard and PNG differ");
+    println!("All 230400 clipboard pixels match the PNG.");
     let rgb = decoded.stdout.as_chunks::<3>().0;
     assert!(
         rgb.iter()
