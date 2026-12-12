@@ -1,0 +1,308 @@
+use crate::media::{encoder, io, run, Outcome};
+use std::{
+    fs,
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    ptr::{null, null_mut},
+};
+use windows_sys::{
+    core::GUID,
+    Win32::{
+        Foundation::*,
+        Graphics::{Dwm::*, Gdi::*, GdiPlus as gp},
+        System::{DataExchange::*, SystemInformation::GetLocalTime},
+        UI::{Shell::*, WindowsAndMessaging::*},
+    },
+};
+
+pub fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Area {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Area {
+    pub fn from_points((x, y): (i32, i32), (r, b): (i32, i32)) -> Self {
+        Self {
+            x: x.min(r),
+            y: y.min(b),
+            w: (r - x).abs(),
+            h: (b - y).abs(),
+        }
+    }
+    pub fn desktop() -> Self {
+        unsafe {
+            Self {
+                x: GetSystemMetrics(SM_XVIRTUALSCREEN),
+                y: GetSystemMetrics(SM_YVIRTUALSCREEN),
+                w: GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                h: GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            }
+        }
+    }
+    pub fn label(self) -> String {
+        format!("{} × {}", self.w, self.h)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Desktop,
+    Monitor(usize),
+    Region(Area),
+    Window { handle: usize, pid: u32 },
+}
+
+impl Target {
+    pub fn bounds(self) -> Outcome<Area> {
+        let mut r = RECT::default();
+        unsafe {
+            match self {
+                Self::Desktop => return Ok(Area::desktop()),
+                Self::Region(rect) => return Ok(rect),
+                Self::Monitor(id) => {
+                    let mut info = MONITORINFO {
+                        cbSize: size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
+                    if GetMonitorInfoW(id as HMONITOR, &mut info) == 0 {
+                        return Err("Skärmen har kopplats ur.".into());
+                    }
+                    r = info.rcMonitor;
+                }
+                Self::Window { handle, pid } => {
+                    let hwnd = handle as HWND;
+                    let mut owner = 0;
+                    GetWindowThreadProcessId(hwnd, &mut owner);
+                    if owner != pid
+                        || IsWindowVisible(hwnd) == 0
+                        || IsIconic(hwnd) != 0
+                        || GetWindowRect(hwnd, &mut r) == 0
+                    {
+                        return Err("Öppna eller återställ det valda fönstret först.".into());
+                    }
+                }
+            }
+        }
+        Ok(Area::from_points((r.left, r.top), (r.right, r.bottom)))
+    }
+}
+
+type Choices = Vec<(Target, String)>;
+unsafe extern "system" fn monitor_cb(id: HMONITOR, _: HDC, _: *mut RECT, ctx: LPARAM) -> i32 {
+    let list = &mut *(ctx as *mut Choices);
+    let source = Target::Monitor(id as usize);
+    if let Ok(r) = source.bounds() {
+        let name = if (r.x, r.y) == (0, 0) {
+            "Huvudskärm".to_owned()
+        } else {
+            format!("Skärm {}", list.len() + 1)
+        };
+        list.push((source, format!("{name}  ·  {}", r.label())));
+    }
+    1
+}
+pub fn monitors() -> Choices {
+    let mut list = Choices::new();
+    unsafe {
+        EnumDisplayMonitors(
+            null_mut(),
+            null(),
+            Some(monitor_cb),
+            &mut list as *mut _ as isize,
+        );
+    }
+    list
+}
+unsafe extern "system" fn window_cb(hwnd: HWND, ctx: LPARAM) -> i32 {
+    let mut pid = 0;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    let target = Target::Window {
+        handle: hwnd as usize,
+        pid,
+    };
+    if pid == std::process::id()
+        || target.bounds().is_err()
+        || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0
+    {
+        return 1;
+    }
+    let mut cloaked = 0u32;
+    DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED as u32,
+        (&mut cloaked as *mut u32).cast(),
+        4,
+    );
+    let mut buf = [0u16; 512];
+    let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    if cloaked == 0 && len > 0 && hwnd != GetShellWindow() {
+        let list = &mut *(ctx as *mut Choices);
+        list.push((target, String::from_utf16_lossy(&buf[..len as usize])));
+    }
+    1
+}
+pub fn windows() -> Choices {
+    let mut list = Choices::new();
+    unsafe {
+        EnumWindows(Some(window_cb), &mut list as *mut _ as isize);
+    }
+    list
+}
+
+pub fn new_path(video: bool) -> Outcome<PathBuf> {
+    let mut path = [0u16; 260];
+    let (dir, ext) = if video {
+        (CSIDL_MYVIDEO, "mp4")
+    } else {
+        (CSIDL_MYPICTURES, "png")
+    };
+    let mut t = SYSTEMTIME::default();
+    unsafe {
+        GetLocalTime(&mut t);
+        if SHGetFolderPathW(null_mut(), dir as i32, null_mut(), 0, path.as_mut_ptr()) < 0 {
+            return Err("Kunde inte hitta Windows mediemapp.".into());
+        }
+    }
+    let folder = PathBuf::from(String::from_utf16_lossy(
+        &path[..path.iter().position(|v| *v == 0).unwrap_or(path.len())],
+    ))
+    .join("Glimt");
+    fs::create_dir_all(&folder).map_err(io)?;
+    let dest = folder.join(format!(
+        "Glimt {:04}-{:02}-{:02} {:02}.{:02}.{:02}-{:03}.{ext}",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
+    ));
+    if dest.exists() {
+        return Err("Filnamnet används redan.".into());
+    }
+    Ok(dest)
+}
+
+struct Bitmap(HBITMAP);
+impl Drop for Bitmap {
+    fn drop(&mut self) {
+        unsafe {
+            DeleteObject(self.0);
+        }
+    }
+}
+
+fn grab(area: Area) -> Outcome<Bitmap> {
+    unsafe {
+        let desktop = GetDC(null_mut());
+        if desktop.is_null() {
+            return Err("Kunde inte läsa skärmen.".into());
+        }
+        let buffer = CreateCompatibleDC(desktop);
+        let bitmap = Bitmap(CreateCompatibleBitmap(desktop, area.w, area.h));
+        let old = SelectObject(buffer, bitmap.0);
+        let success = !old.is_null()
+            && BitBlt(
+                buffer,
+                0,
+                0,
+                area.w,
+                area.h,
+                desktop,
+                area.x,
+                area.y,
+                SRCCOPY | CAPTUREBLT,
+            ) != 0;
+        SelectObject(buffer, old);
+        DeleteDC(buffer);
+        ReleaseDC(null_mut(), desktop);
+        if !success {
+            return Err("Kunde inte kopiera skärmbilden.".into());
+        }
+        Ok(bitmap)
+    }
+}
+
+fn save_or_load(file: &Path, bitmap: Option<Bitmap>) -> Outcome<Bitmap> {
+    let path: Vec<_> = file.as_os_str().encode_wide().chain([0]).collect();
+    const PNG: GUID = GUID::from_u128(0x557cf406_1a04_11d3_9a73_0000f81ef32e);
+    unsafe {
+        let mut token = 0;
+        let config = gp::GdiplusStartupInput {
+            GdiplusVersion: 1,
+            ..Default::default()
+        };
+        if gp::GdiplusStartup(&mut token, &config, null_mut()) != 0 {
+            return Err("GDI+ kunde inte starta.".into());
+        }
+        let mut image = null_mut();
+        let mut result = bitmap.unwrap_or(Bitmap(null_mut()));
+        let loading = result.0.is_null();
+        let mut status = if loading {
+            gp::GdipCreateBitmapFromFile(path.as_ptr(), &mut image)
+        } else {
+            gp::GdipCreateBitmapFromHBITMAP(result.0, null_mut(), &mut image)
+        };
+        if status == 0 {
+            status = if loading {
+                gp::GdipCreateHBITMAPFromBitmap(image, &mut result.0, 0xff000000)
+            } else {
+                gp::GdipSaveImageToFile(image.cast(), path.as_ptr(), &PNG, null())
+            };
+            gp::GdipDisposeImage(image.cast());
+        }
+        gp::GdiplusShutdown(token);
+        if status != 0 {
+            return Err(format!("PNG-fel {status}."));
+        }
+        Ok(result)
+    }
+}
+
+fn copy_bitmap(owner: usize, image: Bitmap) -> bool {
+    unsafe {
+        if OpenClipboard(owner as HWND) == 0 {
+            return false;
+        }
+        let success = EmptyClipboard() != 0 && !SetClipboardData(2, image.0).is_null();
+        if success {
+            std::mem::forget(image);
+        }
+        CloseClipboard();
+        success
+    }
+}
+
+pub fn snapshot(target: Target, path: &Path, clipboard: Option<usize>) -> Outcome<bool> {
+    let area = target.bounds()?;
+    unsafe {
+        DwmFlush();
+    }
+    let bitmap = if let Target::Window { handle, .. } = target {
+        run(encoder()?.args(["-filter_complex",&format!("gfxcapture=hwnd={handle}:capture_border=1:capture_cursor=0,hwdownload,format=bgra,format=rgb24"),"-frames:v","1","-update","1"]).arg(path))?;
+        None
+    } else {
+        Some(grab(area)?)
+    };
+    let image = save_or_load(path, bitmap)?;
+    Ok(clipboard.is_some_and(|hwnd| copy_bitmap(hwnd, image)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn drag_across_origin_in_reverse() {
+        assert_eq!(
+            Area::from_points((1440, 800), (-2000, -10)),
+            Area {
+                x: -2000,
+                y: -10,
+                w: 3440,
+                h: 810
+            }
+        );
+    }
+}
