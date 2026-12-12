@@ -272,8 +272,17 @@ fn save_or_load(file: &Path, bitmap: Option<Bitmap>) -> Outcome<Bitmap> {
 
 fn copy_bitmap(owner: usize, image: Bitmap) -> bool {
     unsafe {
-        if OpenClipboard(owner as HWND) == 0 {
+        if image.0.is_null() {
             return false;
+        }
+        for i in 0..8 {
+            if OpenClipboard(owner as HWND) != 0 {
+                break;
+            }
+            if i == 7 {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(8));
         }
         let success = EmptyClipboard() != 0 && !SetClipboardData(2, image.0).is_null();
         if success {
@@ -281,6 +290,76 @@ fn copy_bitmap(owner: usize, image: Bitmap) -> bool {
         }
         CloseClipboard();
         success
+    }
+}
+
+/// A GDI surface owned by the UI thread, always addressed in physical pixels.
+pub struct Surface {
+    pub dc: HDC,
+    bitmap: Bitmap,
+    old: HGDIOBJ,
+}
+impl Surface {
+    fn attach(bitmap: Bitmap) -> Outcome<Self> {
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            let old = SelectObject(dc, bitmap.0);
+            if old.is_null() {
+                DeleteDC(dc);
+                return Err("Not enough graphics memory.".into());
+            }
+            Ok(Self { dc, bitmap, old })
+        }
+    }
+    pub fn freeze(area: Area) -> Outcome<Self> {
+        unsafe {
+            DwmFlush();
+        }
+        Self::attach(grab(area)?)
+    }
+    pub fn blank(w: i32, h: i32) -> Outcome<Self> {
+        unsafe {
+            let dc = GetDC(null_mut());
+            let bitmap = Bitmap(CreateCompatibleBitmap(dc, w, h));
+            ReleaseDC(null_mut(), dc);
+            Self::attach(bitmap)
+        }
+    }
+    pub fn cut(&self, area: Area) -> Outcome<Shot> {
+        let mut crop = Self::blank(area.w, area.h)?;
+        unsafe {
+            if BitBlt(
+                crop.dc, 0, 0, area.w, area.h, self.dc, area.x, area.y, SRCCOPY,
+            ) == 0
+            {
+                return Err("Could not crop the image.".into());
+            }
+            GdiFlush();
+        }
+        Ok(Shot(std::mem::replace(
+            &mut crop.bitmap,
+            Bitmap(null_mut()),
+        )))
+    }
+}
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            DeleteDC(self.dc);
+        }
+    }
+}
+pub struct Shot(Bitmap);
+// The bitmap is detached and flushed before transfer. It is never shared between threads.
+unsafe impl Send for Shot {}
+impl Shot {
+    pub fn save(self, file: &Path) -> Outcome<()> {
+        save_or_load(file, Some(self.0)).map(drop)
+    }
+    pub fn copy(&self, owner: usize) -> bool {
+        let clone = unsafe { CopyImage(self.0 .0, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION) };
+        copy_bitmap(owner, Bitmap(clone))
     }
 }
 

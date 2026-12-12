@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod editor;
 pub mod media;
 pub mod plan;
 pub mod record;
