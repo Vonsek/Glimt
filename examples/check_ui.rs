@@ -50,8 +50,18 @@ fn press(hwnd: HWND, x: i32, y: i32) {
     wait(200);
 }
 fn check_bar(path: &Path, bar: RECT) {
-    let r = Area::desktop();
-    let x = bar.left - r.x + (bar.right - bar.left) * 185 / 228;
+    let r = Target::Monitor(unsafe {
+        MonitorFromPoint(
+            POINT {
+                x: bar.left,
+                y: bar.top,
+            },
+            MONITOR_DEFAULTTONEAREST,
+        )
+    } as usize)
+    .bounds()
+    .unwrap();
+    let x = bar.left - r.x + (bar.right - bar.left) * 310 / 336;
     let y = bar.top - r.y + (bar.bottom - bar.top) * 22 / 54;
     let out = encoder()
         .unwrap()
@@ -156,6 +166,85 @@ fn main() {
         fs::remove_dir_all(sandbox).unwrap();
         return;
     }
+    if std::env::args().nth(2).as_deref() == Some("--record-check") {
+        wait(350);
+        press(hwnd, 300, 88);
+        snap("source");
+        let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        let display = Target::Monitor(monitor as usize).bounds().unwrap();
+        press(hwnd, 210, 410);
+        wait(2300);
+        let bar = rect(hwnd);
+        let dpi = unsafe { GetDpiForWindow(hwnd) } as i32;
+        let width = (bar.right - bar.left) * 96 / dpi;
+        let bar_monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        let registered =
+            unsafe { RegisterHotKey(null_mut(), 88, MOD_CONTROL | MOD_SHIFT, VK_F10 as u32) == 0 };
+        unsafe {
+            if registered {
+                let keys = [
+                    (VK_CONTROL, 0),
+                    (VK_SHIFT, 0),
+                    (VK_F10, 0),
+                    (VK_F10, KEYEVENTF_KEYUP),
+                    (VK_SHIFT, KEYEVENTF_KEYUP),
+                    (VK_CONTROL, KEYEVENTF_KEYUP),
+                ]
+                .map(|(key, flags)| INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: key,
+                            dwFlags: flags,
+                            ..Default::default()
+                        },
+                    },
+                });
+                assert_eq!(SendInput(6, keys.as_ptr(), size_of::<INPUT>() as i32), 6);
+            } else {
+                UnregisterHotKey(null_mut(), 88);
+                PostMessageW(hwnd, WM_HOTKEY, 1, 0);
+            }
+        }
+        until(|| rect(hwnd).bottom - rect(hwnd).top > 200 && unsafe { IsWindowVisible(hwnd) != 0 });
+        wait(800);
+        snap("result");
+        let file = files()
+            .into_iter()
+            .find(|p| p.extension().is_some_and(|e| e == "mp4"))
+            .unwrap();
+        let size = glimt::media::run(
+            glimt::media::command("ffprobe.exe")
+                .unwrap()
+                .args([
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=width,height",
+                    "-of",
+                    "csv=p=0",
+                ])
+                .arg(file),
+        )
+        .unwrap();
+        unsafe {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+        assert!(proc.wait().unwrap().success());
+        fs::remove_dir_all(sandbox).unwrap();
+        println!("Source {size}, expected {display:?}, bar {width}, stop registered {registered}");
+        assert_eq!(size, format!("{},{}", display.w, display.h));
+        assert_eq!(monitor, bar_monitor);
+        assert!(registered && width == 336);
+        unsafe {
+            assert_ne!(
+                RegisterHotKey(null_mut(), 88, MOD_CONTROL | MOD_SHIFT, VK_F10 as u32),
+                0
+            );
+            UnregisterHotKey(null_mut(), 88);
+        }
+        return;
+    }
     snap("photo");
     unsafe {
         PostMessageW(hwnd, WM_KEYDOWN, 27, 0);
@@ -166,8 +255,13 @@ fn main() {
     let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.;
     let main_width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
     let bar_width = (846. * scale) as i32;
-    let left = (main_width - bar_width) / 2 - d.x;
-    let top = (14. * scale) as i32 - d.y;
+    let current = glimt::screen::current_display()
+        .unwrap()
+        .0
+        .bounds()
+        .unwrap();
+    let left = current.x + (current.w - bar_width) / 2 - d.x;
+    let top = current.y + (14. * scale) as i32 - d.y;
     let point = |x: i32, y: i32| ((y << 16) | x) as isize;
     let edge = if d.x < 0 { -d.x } else { main_width / 2 };
     let x = edge - 320;

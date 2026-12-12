@@ -5,7 +5,7 @@ use super::{
 use glimt::{
     editor::{Editor, Tool, COLORS},
     media::Outcome,
-    screen::{monitors, Area, Shot, Surface},
+    screen::{current_display, Area, Shot, Surface},
     storage,
 };
 use std::{
@@ -52,11 +52,8 @@ impl Overlay {
         win.hide();
         let base = Surface::freeze(desktop)?;
         let canvas = Surface::blank(desktop.w, desktop.h)?;
-        let (monitor, area) = monitors()
-            .into_iter()
-            .filter_map(|(m, _)| m.bounds().ok().map(|r| (m, r)))
-            .find(|(_, r)| r.x == 0 && r.y == 0)
-            .ok_or("Main display unavailable.")?;
+        let (monitor, _) = current_display().ok_or("Current display unavailable.")?;
+        let area = monitor.bounds()?;
         let mut dpi = 96;
         let mut y_dpi = 96;
         unsafe {

@@ -10,7 +10,7 @@ use glimt::{
     audio::Sound,
     media::{self, Outcome, Preset},
     record::{record, FrameRate},
-    screen::{new_path, snapshot, wide, Area, Target},
+    screen::{current_display, new_path, snapshot, wide, Area, Target},
 };
 use std::{
     path::PathBuf,
@@ -112,6 +112,12 @@ fn notify(hwnd: usize, tx: &Sender<Event>, event: Event) {
     }
 }
 
+fn all_displays() -> (Target, String) {
+    (
+        Target::Desktop,
+        format!("All displays  ·  {}", Area::desktop().label()),
+    )
+}
 impl App {
     fn size(&self) -> (i32, i32) {
         match self.phase {
@@ -129,10 +135,34 @@ impl App {
             self.size(),
             matches!(self.phase, Phase::Recording(..)),
             center,
+            if center {
+                match self.source.0 {
+                    Target::Monitor(id) => Some(id),
+                    _ if !self.video => current_display().and_then(|(target, _)| {
+                        if let Target::Monitor(id) = target {
+                            Some(id)
+                        } else {
+                            None
+                        }
+                    }),
+                    _ => None,
+                }
+            } else {
+                None
+            },
         );
         self.paint();
     }
+    fn open_panel(&mut self) {
+        if matches!(self.phase, Phase::Ready) && self.video {
+            if let Some(display) = current_display() {
+                self.source = display;
+            }
+        }
+        self.show(true);
+    }
     fn snip(&mut self) -> Outcome<()> {
+        let current = current_display();
         match freeze::capture(&self.win, &mut self.folder)? {
             freeze::Finish::Cancelled | freeze::Finish::Region(_) => {}
             freeze::Finish::Record(region) => {
@@ -143,10 +173,7 @@ impl App {
                 self.source = if let Some(r) = region {
                     (Target::Region(r), format!("Area  ·  {}", r.label()))
                 } else {
-                    (
-                        Target::Desktop,
-                        format!("All displays  ·  {}", Area::desktop().label()),
-                    )
+                    current.ok_or("Current display unavailable.")?
                 };
                 self.show(true);
             }
@@ -358,13 +385,17 @@ impl App {
                 self.image = None;
                 self.status.clear();
                 self.phase = Phase::Ready;
-                if action != Action::New {
-                    self.video = action == Action::Video;
+                if action == Action::Photo {
+                    self.video = false;
+                    self.source = all_displays();
+                } else if action == Action::New || !self.video {
+                    self.source = current_display().ok_or("Current display unavailable.")?;
+                    self.video = true;
                 }
                 self.show(false);
             }
             Action::Source => {
-                if let Some(target) = self.win.choose() {
+                if let Some(target) = self.win.choose(self.source.0) {
                     self.source = target;
                 }
                 self.show(false);
@@ -464,10 +495,7 @@ fn main() {
         tx,
         phase: Phase::Ready,
         video: false,
-        source: (
-            Target::Desktop,
-            format!("All displays  ·  {}", Area::desktop().label()),
-        ),
+        source: all_displays(),
         sound: Sound::default(),
         rate: FrameRate::default(),
         review: None,
@@ -497,13 +525,13 @@ fn main() {
                     }
                 }
                 WAKE if msg.wParam == 2 && msg.lParam as u32 == WM_RBUTTONUP => {
-                    app.show(true);
+                    app.open_panel();
                 }
                 WAKE if msg.wParam == 0 || msg.lParam as u32 == WM_LBUTTONUP => {
                     if matches!(app.phase, Phase::Recording(..)) {
                         app.stop();
                     } else {
-                        app.show(true);
+                        app.open_panel();
                     }
                 }
                 WAKE => continue,

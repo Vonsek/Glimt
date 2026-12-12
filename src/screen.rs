@@ -98,14 +98,7 @@ type Choices = Vec<(Target, String)>;
 unsafe extern "system" fn monitor_cb(id: HMONITOR, _: HDC, _: *mut RECT, ctx: LPARAM) -> i32 {
     let list = &mut *(ctx as *mut Choices);
     let source = Target::Monitor(id as usize);
-    if let Ok(r) = source.bounds() {
-        let name = if (r.x, r.y) == (0, 0) {
-            "Main display".to_owned()
-        } else {
-            format!("Display {}", list.len() + 1)
-        };
-        list.push((source, format!("{name}  ·  {}", r.label())));
-    }
+    list.push((source, String::new()));
     1
 }
 pub fn monitors() -> Choices {
@@ -118,7 +111,45 @@ pub fn monitors() -> Choices {
             &mut list as *mut _ as isize,
         );
     }
-    list
+    let mut ordered: Vec<_> = list
+        .into_iter()
+        .filter_map(|(t, _)| Some((t, t.bounds().ok()?)))
+        .collect();
+    ordered.sort_by_key(|(_, r)| (r.x, r.y));
+    let sides = match ordered.as_slice() {
+        [(_, a), (_, b)] if (a.x - b.x).abs() >= (a.y - b.y).abs() => ["Left", "Right"],
+        [(_, a), (_, b)] if a.y < b.y => ["Top", "Bottom"],
+        [_, _] => ["Bottom", "Top"],
+        _ => ["", ""],
+    };
+    ordered
+        .into_iter()
+        .enumerate()
+        .map(|(i, (t, r))| {
+            let side = sides.get(i).copied().unwrap_or("");
+            let primary = if (r.x, r.y) == (0, 0) {
+                " • Main"
+            } else {
+                ""
+            };
+            (
+                t,
+                format!("Display {} {side}{primary}  ·  {}", i + 1, r.label()),
+            )
+        })
+        .collect()
+}
+pub fn current_display() -> Option<(Target, String)> {
+    let mut p = POINT::default();
+    unsafe {
+        if GetCursorPos(&mut p) == 0 {
+            return None;
+        }
+        let id = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+        monitors()
+            .into_iter()
+            .find(|(t, _)| *t == Target::Monitor(id as usize))
+    }
 }
 unsafe extern "system" fn window_cb(hwnd: HWND, ctx: LPARAM) -> i32 {
     let mut pid = 0;
@@ -425,6 +456,21 @@ pub fn snapshot(target: Target, path: &Path, clipboard: Option<usize>) -> Outcom
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn displays_have_unique_numbers_and_positions() {
+        let displays = monitors();
+        for (i, (_, name)) in displays.iter().enumerate() {
+            assert!(name.starts_with(&format!("Display {} ", i + 1)), "{name}");
+            if displays.len() == 2 {
+                assert!(
+                    ["Left", "Right", "Top", "Bottom"]
+                        .iter()
+                        .any(|side| name.contains(side)),
+                    "{name}"
+                );
+            }
+        }
+    }
     #[test]
     fn drag_across_origin_in_reverse() {
         assert_eq!(

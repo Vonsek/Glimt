@@ -267,14 +267,48 @@ impl Canvas {
                 false,
             );
         }
-        self.text((21, 124, 360, 25), "Source", 14, SOFT, 600, false);
+        self.text(
+            (21, 124, 360, 25),
+            if video { "Record from" } else { "Source" },
+            14,
+            SOFT,
+            600,
+            false,
+        );
         self.button(Action::Source, (20, 155, 380, 48), PANEL);
         let glyph = match app.source.0 {
             Target::Region(_) => "\u{e7a8}",
             Target::Window { .. } => "\u{e737}",
             _ => "\u{e7f4}",
         };
-        self.icon((28, 155, 36, 48), glyph, 18, SOFT);
+        if let Target::Monitor(_) = app.source.0 {
+            let desktop = glimt::screen::Area::desktop();
+            let scale = (38.0 / desktop.w as f32).min(26.0 / desktop.h as f32);
+            for (display, _) in glimt::screen::monitors() {
+                if let Ok(r) = display.bounds() {
+                    let x = 46.0 + (r.x - desktop.x - desktop.w / 2) as f32 * scale;
+                    let y = 179.0 + (r.y - desktop.y - desktop.h / 2) as f32 * scale;
+                    let w = (r.w as f32 * scale).round() as i32;
+                    let h = (r.h as f32 * scale).round() as i32;
+                    self.fill(
+                        (
+                            x.round() as i32,
+                            y.round() as i32,
+                            (w - 2).max(2),
+                            (h - 1).max(2),
+                        ),
+                        2,
+                        if display == app.source.0 {
+                            MINT
+                        } else {
+                            0x556172
+                        },
+                    );
+                }
+            }
+        } else {
+            self.icon((28, 155, 36, 48), glyph, 18, SOFT);
+        }
         self.text((70, 155, 282, 48), &app.source.1, 15, TEXT, 500, false);
         self.icon((354, 155, 40, 48), "\u{e70d}", 13, SOFT);
         if video {

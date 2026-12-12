@@ -209,9 +209,17 @@ impl Window {
     pub fn scale(&self) -> f32 {
         unsafe { GetDpiForWindow(self.handle).max(96) as f32 / 96. }
     }
-    pub fn show(&self, size: (i32, i32), bar: bool, center: bool) {
+    pub fn show(&self, size: (i32, i32), bar: bool, center: bool, display: Option<usize>) {
         unsafe {
-            let s = self.scale();
+            let monitor = display
+                .map(|id| id as HMONITOR)
+                .unwrap_or_else(|| MonitorFromWindow(self.handle, MONITOR_DEFAULTTONEAREST));
+            let (mut dpi, mut dy) = (96, 96);
+            let s = if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dy) == 0 {
+                dpi as f32 / 96.
+            } else {
+                self.scale()
+            };
             let (w, h) = (
                 (size.0 as f32 * s).round() as i32,
                 (size.1 as f32 * s).round() as i32,
@@ -222,10 +230,14 @@ impl Window {
                 cbSize: size_of::<MONITORINFO>() as u32,
                 ..Default::default()
             };
-            GetMonitorInfoW(
-                MonitorFromWindow(self.handle, MONITOR_DEFAULTTONEAREST),
-                &mut info,
-            );
+            if GetMonitorInfoW(monitor, &mut info) == 0 {
+                if display.is_some() {
+                    self.show(size, bar, center, None);
+                } else {
+                    self.alert("Display unavailable.");
+                }
+                return;
+            }
             let r = info.rcWork;
             let x = if center {
                 (r.left + r.right - w) / 2
@@ -314,7 +326,7 @@ impl Window {
             Err("Clipboard busy. Try again.".into())
         }
     }
-    pub fn choose(&self) -> Option<(Target, String)> {
+    pub fn choose(&self, selected: Target) -> Option<(Target, String)> {
         unsafe {
             let menu = CreatePopupMenu();
             let sub = CreatePopupMenu();
@@ -323,8 +335,13 @@ impl Window {
                 format!("All displays  ·  {}", Area::desktop().label()),
             )];
             items.extend(monitors());
-            for (i, (_, label)) in items.iter().enumerate() {
-                AppendMenuW(menu, MF_STRING, i + 1, wide(label).as_ptr());
+            for (i, (target, label)) in items.iter().enumerate() {
+                AppendMenuW(
+                    menu,
+                    MF_STRING | if *target == selected { MF_CHECKED } else { 0 },
+                    i + 1,
+                    wide(label).as_ptr(),
+                );
             }
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
             AppendMenuW(menu, MF_STRING, 60000, w!("Select area…"));
