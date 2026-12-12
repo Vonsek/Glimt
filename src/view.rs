@@ -2,7 +2,12 @@ use super::{Action, App, Phase};
 use glimt::screen::{wide, Target};
 use windows_sys::{
     core::w,
-    Win32::{Foundation::*, Graphics::Gdi::*},
+    Win32::{
+        Foundation::*,
+        Graphics::{Gdi::*, GdiPlus as gp},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::WindowsAndMessaging::*,
+    },
 };
 
 type Box2d = (i32, i32, i32, i32);
@@ -31,7 +36,7 @@ impl Hit {
     }
 }
 
-struct Canvas {
+pub(crate) struct Canvas {
     dc: HDC,
     s: f32,
     hover: Option<Action>,
@@ -39,6 +44,42 @@ struct Canvas {
     hits: Vec<Hit>,
 }
 impl Canvas {
+    pub fn new(dc: HDC, s: f32) -> Self {
+        Self {
+            dc,
+            s,
+            focus: None,
+            hover: None,
+            hits: Vec::new(),
+        }
+    }
+    pub fn logo(&self, x: i32, y: i32, size: i32) {
+        unsafe {
+            let d = self.px(size);
+            let image = LoadImageW(
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::without_provenance(101),
+                IMAGE_ICON,
+                d,
+                d,
+                LR_DEFAULTCOLOR,
+            );
+            if !image.is_null() {
+                DrawIconEx(
+                    self.dc,
+                    self.px(x),
+                    self.px(y),
+                    image,
+                    d,
+                    d,
+                    0,
+                    std::ptr::null_mut(),
+                    DI_NORMAL,
+                );
+                DestroyIcon(image);
+            }
+        }
+    }
     fn px(&self, n: i32) -> i32 {
         (n as f32 * self.s).round() as i32
     }
@@ -50,25 +91,41 @@ impl Canvas {
             bottom: self.px(y + h),
         }
     }
-    fn fill(&self, b: Box2d, r: i32, color: u32) {
-        let area = self.rect(b);
+    pub fn fill(&self, b: Box2d, r: i32, color: u32) {
+        let a = self.rect(b);
         unsafe {
-            let brush = GetStockObject(DC_BRUSH);
-            SelectObject(self.dc, brush);
-            SetDCBrushColor(self.dc, rgb(color));
-            let d = self.px(r * 2);
-            RoundRect(
-                self.dc,
-                area.left,
-                area.top,
-                area.right + 1,
-                area.bottom + 1,
-                d,
-                d,
-            );
+            if r == 0 {
+                let brush = GetStockObject(DC_BRUSH);
+                SetDCBrushColor(self.dc, rgb(color));
+                FillRect(self.dc, &a, brush);
+                return;
+            }
+            let mut g = std::ptr::null_mut();
+            let mut path = std::ptr::null_mut();
+            let mut brush = std::ptr::null_mut();
+            if gp::GdipCreateFromHDC(self.dc, &mut g) != 0 {
+                return;
+            }
+            gp::GdipSetSmoothingMode(g, gp::SmoothingModeAntiAlias);
+            gp::GdipCreatePath(gp::FillModeAlternate, &mut path);
+            let d = self.px(r * 2).min(a.right - a.left).min(a.bottom - a.top);
+            for (x, y, angle) in [
+                (a.left, a.top, 180.),
+                (a.right - d, a.top, 270.),
+                (a.right - d, a.bottom - d, 0.),
+                (a.left, a.bottom - d, 90.),
+            ] {
+                gp::GdipAddPathArcI(path, x, y, d, d, angle, 90.);
+            }
+            gp::GdipClosePathFigure(path);
+            gp::GdipCreateSolidFill(0xff000000 | color, &mut brush);
+            gp::GdipFillPath(g, brush.cast(), path);
+            gp::GdipDeleteBrush(brush.cast());
+            gp::GdipDeletePath(path);
+            gp::GdipDeleteGraphics(g);
         }
     }
-    fn text(&self, b: Box2d, t: &str, size: i32, color: u32, weight: i32, center: bool) {
+    pub fn text(&self, b: Box2d, t: &str, size: i32, color: u32, weight: i32, center: bool) {
         unsafe {
             let face = if weight == 0 {
                 w!("Segoe Fluent Icons")
@@ -103,7 +160,7 @@ impl Canvas {
             DeleteObject(font);
         }
     }
-    fn icon(&self, b: Box2d, t: &str, size: i32, color: u32) {
+    pub fn icon(&self, b: Box2d, t: &str, size: i32, color: u32) {
         self.text(b, t, size, color, 0, true);
     }
     fn button(&mut self, a: Action, b: Box2d, color: u32) {
@@ -128,8 +185,7 @@ impl Canvas {
         self.fill(b, 9, c);
     }
     fn header(&mut self, shortcut: &str) {
-        self.fill((20, 18, 28, 28), 8, MINT);
-        self.icon((20, 18, 28, 28), "\u{e722}", 18, INK);
+        self.logo(20, 18, 28);
         self.text((58, 12, 100, 38), "Glimt", 22, TEXT, 700, false);
         self.fill((188, 19, 126, 26), 6, PANEL);
         self.text((188, 19, 126, 26), shortcut, 13, SOFT, 600, true);
@@ -145,8 +201,8 @@ impl Canvas {
         let video = app.video;
         self.fill((20, 64, 380, 48), 12, PANEL);
         for (x, a, glyph, title, active) in [
-            (24, Action::Photo, "\u{e722}", "Skärmdump", !video),
-            (212, Action::Video, "\u{e714}", "Inspelning", video),
+            (24, Action::Photo, "\u{e722}", "Screenshot", !video),
+            (212, Action::Video, "\u{e714}", "Recording", video),
         ] {
             self.button(a, (x, 68, 184, 40), if active { SURFACE } else { PANEL });
             self.icon(
@@ -164,7 +220,7 @@ impl Canvas {
                 false,
             );
         }
-        self.text((21, 124, 360, 25), "Källa", 14, SOFT, 600, false);
+        self.text((21, 124, 360, 25), "Source", 14, SOFT, 600, false);
         self.button(Action::Source, (20, 155, 380, 48), PANEL);
         let glyph = match app.source.0 {
             Target::Region(_) => "\u{e7a8}",
@@ -176,12 +232,12 @@ impl Canvas {
         self.icon((354, 155, 40, 48), "\u{e70d}", 13, SOFT);
         if video {
             for (x, a, glyph, title, on) in [
-                (20, Action::Mic, "\u{e720}", "Mikrofon", app.sound.mic),
+                (20, Action::Mic, "\u{e720}", "Microphone", app.sound.mic),
                 (
                     215,
                     Action::System,
                     "\u{e767}",
-                    "Datorljud",
+                    "System audio",
                     app.sound.desktop,
                 ),
             ] {
@@ -207,16 +263,16 @@ impl Canvas {
         let y = if video { 282 } else { 214 };
         self.button(Action::Start, (20, y, 380, 48), MINT);
         if video {
-            self.fill((113, y + 17, 14, 14), 7, INK);
+            self.fill((137, y + 17, 14, 14), 7, INK);
         } else {
-            self.icon((106, y, 32, 48), "\u{e722}", 19, INK);
+            self.icon((120, y, 32, 48), "\u{e722}", 19, INK);
         }
         self.text(
-            (if video { 139 } else { 145 }, y, 230, 48),
+            (if video { 162 } else { 158 }, y, 230, 48),
             if video {
-                "Starta inspelning"
+                "Start recording"
             } else {
-                "Ta skärmdump"
+                "Take screenshot"
             },
             16,
             INK,
@@ -226,12 +282,12 @@ impl Canvas {
         if app.image.is_some() {
             self.text((22, y + 52, 256, 32), &app.status, 13, SOFT, 400, false);
             self.button(Action::Reveal, (294, y + 53, 106, 32), BG);
-            self.text((294, y + 53, 106, 32), "Visa fil  ↗", 13, MINT, 600, true);
+            self.text((294, y + 53, 106, 32), "Show file  ↗", 13, MINT, 600, true);
         } else {
             let note = if video {
-                "MP4 i full upplösning  ·  Välj format efteråt"
+                "Full resolution MP4  ·  Choose format after recording"
             } else {
-                "PNG  ·  Sparas i Bilder och kopieras till urklipp"
+                "PNG  ·  Save and copy to clipboard"
             };
             self.text((15, y + 51, 390, 34), note, 13, SOFT, 400, true);
         }
@@ -240,26 +296,19 @@ impl Canvas {
         let Some(r) = &app.review else {
             return;
         };
-        self.text(
-            (20, 61, 380, 32),
-            "Inspelningen är sparad",
-            20,
-            TEXT,
-            600,
-            false,
-        );
+        self.text((20, 61, 380, 32), "Recording saved", 20, TEXT, 600, false);
         self.text(
             (20, 94, 388, 24),
-            "Välj fil att dela. Originalet ligger kvar i Videor.",
+            "Choose a format to share. Your original stays saved.",
             14,
             SOFT,
             400,
             false,
         );
         for (i, (a, title, sub)) in [
-            (Action::Original, "Original", "Full storlek"),
-            (Action::Discord, "Discord", "Högst 19 MB"),
-            (Action::Gif, "GIF", "Utan ljud"),
+            (Action::Original, "Original", "Full size"),
+            (Action::Discord, "Discord", "Up to 19 MB"),
+            (Action::Gif, "GIF", "No audio"),
         ]
         .iter()
         .enumerate()
@@ -280,8 +329,8 @@ impl Canvas {
         let path = r.path();
         let size = path
             .metadata()
-            .map(|m| format!("{:.2} MB", m.len() as f64 / 1e6).replace('.', ","))
-            .unwrap_or_else(|_| "Fil saknas".into());
+            .map(|m| format!("{:.2} MB", m.len() as f64 / 1e6))
+            .unwrap_or_else(|_| "File missing".into());
         self.text(
             (20, 212, 275, 32),
             &path.file_name().unwrap_or_default().to_string_lossy(),
@@ -294,10 +343,10 @@ impl Canvas {
         self.button(Action::Copy, (20, 251, 230, 46), MINT);
         self.text(
             (20, 251, 230, 46),
-            if app.status == "Kopierad" {
-                "Kopierad ✓"
+            if app.status == "Copied" {
+                "Copied ✓"
             } else {
-                "Kopiera fil"
+                "Copy file"
             },
             15,
             INK,
@@ -305,10 +354,10 @@ impl Canvas {
             true,
         );
         self.button(Action::Reveal, (260, 251, 140, 46), PANEL);
-        self.text((260, 251, 140, 46), "Visa fil  ↗", 15, TEXT, 600, true);
+        self.text((260, 251, 140, 46), "Show file  ↗", 15, TEXT, 600, true);
         self.button(Action::New, (90, 305, 240, 34), BG);
-        self.text((90, 305, 240, 34), "Ny inspelning", 14, SOFT, 600, true);
-        if app.status == "Ryms redan" {
+        self.text((90, 305, 240, 34), "New recording", 14, SOFT, 600, true);
+        if app.status == "Already fits" {
             self.text((16, 306, 96, 32), &app.status, 12, MINT, 500, false);
         }
     }
@@ -321,12 +370,12 @@ impl Canvas {
                     let s = t.elapsed().as_secs();
                     format!("{:02}:{:02}", s / 60, s % 60)
                 })
-                .unwrap_or_else(|| "Startar".into());
+                .unwrap_or_else(|| "Starting".into());
             self.fill((16, 21, 12, 12), 6, RED);
             self.text((39, 0, 80, 54), &label, 16, TEXT, 600, false);
             self.button(Action::Stop, (116, 8, 104, 38), RED);
             self.fill((130, 22, 10, 10), 2, 0x391317);
-            self.text((149, 8, 69, 38), "Stoppa", 14, 0x391317, 650, false);
+            self.text((149, 8, 69, 38), "Stop", 14, 0x391317, 650, false);
             return;
         }
         self.header(app.win.shortcut);
@@ -337,7 +386,7 @@ impl Canvas {
                 self.text((10, 74, 400, 36), label, 18, TEXT, 600, true);
                 self.text(
                     (10, 112, 400, 25),
-                    "Originalet behålls",
+                    "Your original stays saved",
                     14,
                     SOFT,
                     400,
@@ -356,13 +405,9 @@ impl App {
             let (w, h) = self.size();
             let output = GetDC(self.win.handle);
             let dc = CreateCompatibleDC(output);
-            let mut canvas = Canvas {
-                dc,
-                s,
-                focus: self.focus,
-                hover: self.hover,
-                hits: Vec::new(),
-            };
+            let mut canvas = Canvas::new(dc, s);
+            canvas.focus = self.focus;
+            canvas.hover = self.hover;
             let (w, h) = (canvas.px(w), canvas.px(h));
             let bitmap = CreateCompatibleBitmap(output, w, h);
             let old = SelectObject(dc, bitmap);

@@ -11,7 +11,7 @@ pub struct Budget {
 
 pub fn budget(seconds: f64, audio: bool, attempt: u32) -> Result<Budget, String> {
     if !seconds.is_finite() || seconds <= 0. {
-        return Err("Videons längd kunde inte läsas.".into());
+        return Err("Could not read video duration.".into());
     }
     // Reserve room for MP4 metadata, packet overhead and rate control drift.
     let total = ((LIMIT as f64 * 8.0 * 0.94) / seconds).min(24_000_000.) as u32;
@@ -27,7 +27,7 @@ pub fn budget(seconds: f64, audio: bool, attempt: u32) -> Result<Budget, String>
     let video = (total.saturating_sub(audio) as f64 * 0.78_f64.powf(attempt as f64)) as u32;
     if video < 64_000 {
         return Err(
-            "För långt klipp för 19 MB med användbar kvalitet. Originalet finns kvar.".into(),
+            "This clip is too long for a usable 19 MB video. Your original is safe.".into(),
         );
     }
     let (width, height, fps) = match video {

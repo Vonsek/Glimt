@@ -3,28 +3,35 @@ use std::{env, fs, path::PathBuf, process::Command};
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    // Store a small BGRA icon with a crop frame and a recording dot.
-    let mut icon = vec![0, 0, 1, 0, 1, 0, 32, 32, 0, 0, 1, 0, 32, 0];
-    for n in [4264_u32, 22, 40, 32, 64, 0x00200001, 0, 4096, 0, 0, 0, 0] {
-        icon.extend(n.to_le_bytes());
+    println!("cargo:rerun-if-changed=assets/glimt.svg");
+    use resvg::{tiny_skia, usvg};
+    let tree = usvg::Tree::from_data(
+        include_bytes!("assets/glimt.svg"),
+        &usvg::Options::default(),
+        &usvg::Resolvers::default(),
+    )
+    .unwrap();
+    let sizes = [
+        16u32, 20, 24, 28, 32, 35, 40, 42, 48, 49, 56, 60, 63, 64, 70, 77, 80, 84, 96, 112, 128,
+        256,
+    ];
+    let mut icon = vec![0, 0, 1, 0, sizes.len() as u8, 0];
+    let mut images = Vec::new();
+    for size in sizes {
+        let mut pixels = tiny_skia::Pixmap::new(size, size).unwrap();
+        let k = size as f32 / tree.size().width();
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::from_scale(k, k),
+            &mut pixels.as_mut(),
+        );
+        let png = pixels.encode_png().unwrap();
+        icon.extend([size as u8, size as u8, 0, 0, 1, 0, 32, 0]);
+        icon.extend((png.len() as u32).to_le_bytes());
+        icon.extend(((6 + 16 * sizes.len() + images.len()) as u32).to_le_bytes());
+        images.extend(png);
     }
-    for y in 0..32_i32 {
-        for x in 0..32_i32 {
-            let dx = x.min(31 - x);
-            let dy = y.min(31 - y);
-            let color = if (7 - dx).max(0).pow(2) + (7 - dy).max(0).pow(2) > 54 {
-                [0, 0, 0, 0]
-            } else if (2 * x - 31).pow(2) + (2 * y - 31).pow(2) <= 65 {
-                [121, 119, 255, 255]
-            } else if (5..=11).contains(&dx) && (5..=11).contains(&dy) && (dx <= 7 || dy <= 7) {
-                [193, 237, 105, 255]
-            } else {
-                [39, 30, 23, 255]
-            };
-            icon.extend(color);
-        }
-    }
-    icon.extend([0; 128]);
+    icon.extend(images);
     fs::write(out.join("glimt.ico"), icon).unwrap();
     fs::write(out.join("glimt.rc"), "101 ICON \"glimt.ico\"\n").unwrap();
     let kits = PathBuf::from(env::var_os("ProgramFiles(x86)").unwrap_or_default())

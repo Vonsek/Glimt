@@ -11,7 +11,7 @@ use windows_sys::{
     core::w,
     Win32::{
         Foundation::*,
-        Graphics::{Dwm::*, Gdi::*},
+        Graphics::{Dwm::*, Gdi::*, GdiPlus as gp},
         System::{DataExchange::*, LibraryLoader::GetModuleHandleW, Memory::*},
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     },
@@ -50,6 +50,7 @@ pub struct Window {
     pub handle: HWND,
     pub shortcut: &'static str,
     tray: NOTIFYICONDATAW,
+    gdip: usize,
 }
 
 impl Window {
@@ -62,7 +63,14 @@ impl Window {
                 return Ok(None);
             }
             let module = GetModuleHandleW(null());
-            let mut icon = LoadIconW(module, std::ptr::without_provenance(101));
+            let mut icon = LoadImageW(
+                module,
+                std::ptr::without_provenance(101),
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON),
+                GetSystemMetrics(SM_CYSMICON),
+                LR_SHARED,
+            );
             if icon.is_null() {
                 icon = LoadIconW(null_mut(), IDI_APPLICATION);
             }
@@ -75,7 +83,7 @@ impl Window {
                 ..Default::default()
             };
             if RegisterClassW(&class) == 0 {
-                return Err("Kunde inte registrera fönstret.".into());
+                return Err("Could not register the window.".into());
             }
             let handle = CreateWindowExW(
                 WS_EX_APPWINDOW,
@@ -92,7 +100,15 @@ impl Window {
                 null(),
             );
             if handle.is_null() {
-                return Err("Kunde inte skapa fönstret.".into());
+                return Err("Could not create the window.".into());
+            }
+            let mut gdip = 0;
+            let info = gp::GdiplusStartupInput {
+                GdiplusVersion: 1,
+                ..Default::default()
+            };
+            if gp::GdiplusStartup(&mut gdip, &info, null_mut()) != 0 {
+                return Err("Could not start GDI+.".into());
             }
             let rounded = DWMWCP_ROUND;
             DwmSetWindowAttribute(
@@ -112,7 +128,7 @@ impl Window {
             {
                 "Ctrl + Shift + F9"
             } else {
-                "Aktivitetsfält"
+                "System tray"
             };
             let mut tray = NOTIFYICONDATAW {
                 cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -132,6 +148,7 @@ impl Window {
                 handle,
                 shortcut,
                 tray,
+                gdip,
             }))
         }
     }
@@ -228,7 +245,7 @@ impl Window {
             ) as usize
                 <= 32
             {
-                return Err(format!("Kunde inte visa {}", path.display()));
+                return Err(format!("Could not show {}", path.display()));
             }
         }
         Ok(())
@@ -241,7 +258,7 @@ impl Window {
             let ptr = GlobalLock(mem);
             if ptr.is_null() {
                 GlobalFree(mem);
-                return Err("Minnet räcker inte.".into());
+                return Err("Out of memory.".into());
             }
             ptr.cast::<DROPFILES>().write_unaligned(DROPFILES {
                 pFiles: head as u32,
@@ -262,7 +279,7 @@ impl Window {
                 }
             }
             GlobalFree(mem);
-            Err("Urklipp är upptaget. Försök igen.".into())
+            Err("Clipboard busy. Try again.".into())
         }
     }
     pub fn choose(&self) -> Option<(Target, String)> {
@@ -271,14 +288,14 @@ impl Window {
             let sub = CreatePopupMenu();
             let mut items = vec![(
                 Target::Desktop,
-                format!("Alla skärmar  ·  {}", Area::desktop().label()),
+                format!("All displays  ·  {}", Area::desktop().label()),
             )];
             items.extend(monitors());
             for (i, (_, label)) in items.iter().enumerate() {
                 AppendMenuW(menu, MF_STRING, i + 1, wide(label).as_ptr());
             }
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
-            AppendMenuW(menu, MF_STRING, 60000, w!("Markera område…"));
+            AppendMenuW(menu, MF_STRING, 60000, w!("Select area…"));
             let count = items.len();
             for (item, title) in windows() {
                 let short: String = title.chars().take(78).collect();
@@ -291,9 +308,9 @@ impl Window {
                 );
             }
             if items.len() == count {
-                AppendMenuW(sub, MF_GRAYED, 0, w!("Inga öppna fönster"));
+                AppendMenuW(sub, MF_GRAYED, 0, w!("No open windows"));
             }
-            AppendMenuW(menu, MF_POPUP, sub as usize, w!("Fönster"));
+            AppendMenuW(menu, MF_POPUP, sub as usize, w!("Window"));
             let mut pos = POINT::default();
             GetCursorPos(&mut pos);
             let choice = TrackPopupMenu(
@@ -309,7 +326,7 @@ impl Window {
             if choice == 60000 {
                 return self
                     .region()
-                    .map(|area| (Target::Region(area), format!("Område  ·  {}", area.label())));
+                    .map(|area| (Target::Region(area), format!("Area  ·  {}", area.label())));
             }
             items.get(choice.checked_sub(1)?).cloned()
         }
@@ -319,7 +336,7 @@ impl Window {
         let mask = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             CLASS,
-            w!("Markera område"),
+            w!("Select area"),
             WS_POPUP,
             r.x,
             r.y,
@@ -403,6 +420,7 @@ impl Drop for Window {
             UnregisterHotKey(self.handle, 1);
             UnregisterHotKey(self.handle, 2);
             DestroyWindow(self.handle);
+            gp::GdiplusShutdown(self.gdip);
         }
     }
 }

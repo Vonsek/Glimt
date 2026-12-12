@@ -145,7 +145,7 @@ impl App {
                 notify(hwnd, &tx, Event::Recorded(result.map(|_| file)));
             });
         } else {
-            self.phase = Phase::Busy("Sparar bild…");
+            self.phase = Phase::Busy("Saving image…");
             thread::spawn(move || {
                 let result = snapshot(source, &file, Some(hwnd));
                 notify(
@@ -164,7 +164,7 @@ impl App {
                 KillTimer(self.win.handle, 1);
             }
             self.win.hide();
-            self.phase = Phase::Busy("Sparar originalet…");
+            self.phase = Phase::Busy("Saving original…");
             unsafe {
                 SetTimer(self.win.handle, 2, 650, None);
             }
@@ -187,9 +187,9 @@ impl App {
         let tx = self.tx.clone();
         let hwnd = self.win.handle as usize;
         self.phase = Phase::Busy(if preset == Preset::Gif {
-            "Skapar GIF…"
+            "Creating GIF…"
         } else {
-            "Komprimerar till 19 MB…"
+            "Compressing to 19 MB…"
         });
         self.show(true);
         thread::spawn(move || {
@@ -217,9 +217,9 @@ impl App {
             Event::Captured(result) => result.map(|(file, copied)| {
                 self.image = Some(file);
                 self.status = if copied {
-                    "Sparad och kopierad"
+                    "Saved and copied"
                 } else {
-                    "Sparad · urklipp upptaget"
+                    "Saved · clipboard busy"
                 }
                 .into();
             }),
@@ -236,7 +236,7 @@ impl App {
                     match preset {
                         Preset::Discord => {
                             if path == r.original {
-                                self.status = "Ryms redan".into();
+                                self.status = "Already fits".into();
                             }
                             r.discord = Some(path);
                             r.selected = Action::Discord;
@@ -298,10 +298,10 @@ impl App {
                     .as_ref()
                     .map(Review::path)
                     .or(self.image.as_ref())
-                    .ok_or("Ingen sparad fil.")?;
+                    .ok_or("No saved file.")?;
                 if action == Action::Copy {
                     self.win.copy_file(file)?;
-                    self.status = "Kopierad".into();
+                    self.status = "Copied".into();
                 } else {
                     self.win.reveal(file)?;
                 }
@@ -369,7 +369,7 @@ fn main() {
         video: false,
         source: (
             Target::Desktop,
-            format!("Alla skärmar  ·  {}", Area::desktop().label()),
+            format!("All displays  ·  {}", Area::desktop().label()),
         ),
         sound: Sound::default(),
         review: None,

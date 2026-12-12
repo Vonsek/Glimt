@@ -25,7 +25,7 @@ pub fn command(name: &str) -> Outcome<Command> {
             .map(|dir| dir.join(name))
             .find(|file| file.is_file())
             .ok_or_else(|| {
-                format!("{name} saknas. Lägg FFmpeg och FFprobe bredvid Glimt eller i PATH.")
+                format!("{name} is missing. Place FFmpeg and FFprobe next to Glimt or in PATH.")
             })?
     };
     let mut cmd = Command::new(path);
@@ -50,7 +50,7 @@ pub fn run(cmd: &mut Command) -> Outcome<String> {
             .chars()
             .take(500)
             .collect();
-        return Err(format!("Mediefel ({})\n{}", out.status, detail));
+        return Err(format!("Media error ({})\n{}", out.status, detail));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
@@ -75,9 +75,9 @@ pub fn probe(file: &Path) -> Outcome<Clip> {
         .lines()
         .find_map(|s| s.parse::<f64>().ok())
         .filter(|d| d.is_finite() && *d > 0.)
-        .ok_or("Kunde inte läsa videons längd.")?;
+        .ok_or("Could not read the video duration.")?;
     if !out.lines().any(|s| s == "video") {
-        return Err("Ingen videoström.".into());
+        return Err("No video stream.".into());
     }
     Ok(Clip {
         duration,
@@ -103,11 +103,14 @@ pub fn export(input: &Path, mode: Preset) -> Outcome<PathBuf> {
     };
     let dest = input.with_extension(ext);
     if dest.exists() {
-        return Err(format!("Filen finns redan.\n{}", dest.display()));
+        return Err(format!("File already exists.\n{}", dest.display()));
     }
     let tmp = input.with_extension(format!("part.{ext}"));
     if tmp.exists() {
-        return Err(format!("En export pågår eller avbröts.\n{}", tmp.display()));
+        return Err(format!(
+            "Export in progress or interrupted.\n{}",
+            tmp.display()
+        ));
     }
     let result = match mode {
         Preset::Gif => make_gif(input, &tmp),
@@ -175,10 +178,10 @@ fn compress(input: &Path, tmp: &Path, source: &Clip) -> Outcome<()> {
         if bytes <= LIMIT {
             let out = probe(tmp)?;
             if out.sound != source.sound || (source.duration - out.duration).abs() > 0.25 {
-                return Err("Exportens ljud eller längd avviker från originalet.".into());
+                return Err("Exported audio or duration differs from the original.".into());
             }
             return Ok(());
         }
     }
-    Err("Kunde inte nå 19 MB. Originalet finns kvar.".into())
+    Err("Unable to reach 19 MB. Your original is safe.".into())
 }

@@ -93,9 +93,9 @@ impl Session {
     }
     fn error(&self) -> String {
         match fs::read_to_string(&self.log) {
-            Ok(text) if text.contains("dup_frames") || text.contains("No such filter") => "Uppdatera FFmpeg till en version med gfxcapture och dup_frames. Se installationsguiden för Glimt.".into(),
+            Ok(text) if text.contains("dup_frames") || text.contains("No such filter") => "Update FFmpeg to a version with gfxcapture and dup_frames. See the Glimt setup guide.".into(),
             Ok(text) if !text.is_empty() => text.chars().take(500).collect(),
-            _ => "Ingen video togs emot. Kontrollera vald källa och FFmpeg.".into(),
+            _ => "No video received. Check the selected source and FFmpeg.".into(),
         }
     }
     fn stop(&mut self) -> Outcome<()> {
@@ -119,7 +119,7 @@ impl Session {
             }
             if Instant::now() >= deadline {
                 return Err(
-                    "Videokällan svarar inte. Kontrollera FFmpeg-versionen och försök igen.".into(),
+                    "Video source unresponsive. Check the FFmpeg version and retry.".into(),
                 );
             }
             sleep(Duration::from_millis(12));
@@ -130,14 +130,14 @@ impl Drop for Session {
     fn drop(&mut self) {
         if matches!(self.child.try_wait(), Ok(None)) {
             if let Err(e) = self.child.kill() {
-                eprintln!("Kunde inte stoppa FFmpeg: {e}");
+                eprintln!("Could not stop FFmpeg: {e}");
             }
             if let Err(e) = self.child.wait() {
-                eprintln!("Kunde inte invänta FFmpeg: {e}");
+                eprintln!("Could not wait for FFmpeg: {e}");
             }
         }
         if let Err(e) = fs::remove_file(&self.log) {
-            eprintln!("Logg: {e}");
+            eprintln!("Log: {e}");
         }
     }
 }
@@ -147,7 +147,7 @@ impl Drop for TempAudio {
     fn drop(&mut self) {
         for path in &self.0 {
             if let Err(e) = fs::remove_file(path) {
-                eprintln!("Ljudfil: {e}");
+                eprintln!("Audio file: {e}");
             }
         }
     }
@@ -164,7 +164,7 @@ pub fn record(
     let _com = Apartment::init()?;
     let temp = output.with_extension("video.mp4");
     if output.exists() || temp.exists() {
-        return Err("Filnamnet används redan.".into());
+        return Err("File name already in use.".into());
     }
     let mut files = TempAudio(Vec::new());
     let mut tracks = Vec::new();
@@ -231,7 +231,7 @@ pub fn record(
         .args(["-map", "0:v:0", "-c:v", "copy"]);
     mix(&mut cmd, &files.0, trim, clip.duration);
     run(cmd.arg(output))
-        .map_err(|e| format!("{e}\nVideon utan ljud finns i {}", temp.display()))?;
+        .map_err(|e| format!("{e}\nVideo without audio saved to {}", temp.display()))?;
     fs::remove_file(temp).map_err(io)
 }
 

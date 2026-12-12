@@ -83,7 +83,7 @@ impl Input {
     }
 
     fn drain(&self, track: &mut Timeline<impl Write>) -> Outcome<()> {
-        let audio_error = |e: windows::core::Error| format!("Ljudenheten slutade svara. {e}");
+        let audio_error = |e: windows::core::Error| format!("Audio device stopped responding. {e}");
         unsafe {
             while self.capture.GetNextPacketSize().map_err(audio_error)? > 0 {
                 let (mut data, mut count, mut flags, mut time) = (null_mut(), 0, 0, 0);
@@ -156,8 +156,12 @@ pub(crate) struct Track {
 
 impl Track {
     pub fn start(mic: bool, path: PathBuf, epoch: u64) -> Outcome<Self> {
-        let name = if mic { "Mikrofon" } else { "Datorljud" };
-        let input=Input::open(mic).map_err(|e|format!("{name} kunde inte starta. Kontrollera standardenheten och behörigheterna i Windows.\n{e}"))?;
+        let name = if mic { "Microphone" } else { "System audio" };
+        let input = Input::open(mic).map_err(|e| {
+            format!(
+                "{name} could not start. Check the default device and Windows permissions.\n{e}"
+            )
+        })?;
         let out = BufWriter::new(File::create_new(&path).map_err(io)?);
         Ok(Self {
             input,
@@ -237,7 +241,7 @@ pub fn check_device(mic: bool) -> Outcome<()> {
         input.client.Stop().map_err(|e| e.to_string())?;
     }
     if mic && buffer.written == 0 {
-        return Err("Mikrofonen gav inga sampel.".into());
+        return Err("No microphone samples received.".into());
     }
     Ok(())
 }

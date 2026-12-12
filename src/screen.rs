@@ -72,7 +72,7 @@ impl Target {
                         ..Default::default()
                     };
                     if GetMonitorInfoW(id as HMONITOR, &mut info) == 0 {
-                        return Err("Skärmen har kopplats ur.".into());
+                        return Err("Display disconnected.".into());
                     }
                     r = info.rcMonitor;
                 }
@@ -85,7 +85,7 @@ impl Target {
                         || IsIconic(hwnd) != 0
                         || GetWindowRect(hwnd, &mut r) == 0
                     {
-                        return Err("Öppna eller återställ det valda fönstret först.".into());
+                        return Err("Open or restore the selected window first.".into());
                     }
                 }
             }
@@ -100,9 +100,9 @@ unsafe extern "system" fn monitor_cb(id: HMONITOR, _: HDC, _: *mut RECT, ctx: LP
     let source = Target::Monitor(id as usize);
     if let Ok(r) = source.bounds() {
         let name = if (r.x, r.y) == (0, 0) {
-            "Huvudskärm".to_owned()
+            "Main display".to_owned()
         } else {
-            format!("Skärm {}", list.len() + 1)
+            format!("Display {}", list.len() + 1)
         };
         list.push((source, format!("{name}  ·  {}", r.label())));
     }
@@ -167,7 +167,7 @@ pub fn new_path(video: bool) -> Outcome<PathBuf> {
     unsafe {
         GetLocalTime(&mut t);
         if SHGetFolderPathW(null_mut(), dir as i32, null_mut(), 0, path.as_mut_ptr()) < 0 {
-            return Err("Kunde inte hitta Windows mediemapp.".into());
+            return Err("Could not locate the Windows media folder.".into());
         }
     }
     let folder = PathBuf::from(String::from_utf16_lossy(
@@ -180,7 +180,7 @@ pub fn new_path(video: bool) -> Outcome<PathBuf> {
         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
     ));
     if dest.exists() {
-        return Err("Filnamnet används redan.".into());
+        return Err("File name already in use.".into());
     }
     Ok(dest)
 }
@@ -198,7 +198,7 @@ fn grab(area: Area) -> Outcome<Bitmap> {
     unsafe {
         let desktop = GetDC(null_mut());
         if desktop.is_null() {
-            return Err("Kunde inte läsa skärmen.".into());
+            return Err("Could not access the display.".into());
         }
         let buffer = CreateCompatibleDC(desktop);
         let bitmap = Bitmap(CreateCompatibleBitmap(desktop, area.w, area.h));
@@ -219,7 +219,7 @@ fn grab(area: Area) -> Outcome<Bitmap> {
         DeleteDC(buffer);
         ReleaseDC(null_mut(), desktop);
         if !success {
-            return Err("Kunde inte kopiera skärmbilden.".into());
+            return Err("Could not capture screen.".into());
         }
         Ok(bitmap)
     }
@@ -235,7 +235,7 @@ fn save_or_load(file: &Path, bitmap: Option<Bitmap>) -> Outcome<Bitmap> {
             ..Default::default()
         };
         if gp::GdiplusStartup(&mut token, &config, null_mut()) != 0 {
-            return Err("GDI+ kunde inte starta.".into());
+            return Err("GDI+ could not start.".into());
         }
         let mut image = null_mut();
         let mut result = bitmap.unwrap_or(Bitmap(null_mut()));
@@ -255,7 +255,7 @@ fn save_or_load(file: &Path, bitmap: Option<Bitmap>) -> Outcome<Bitmap> {
         }
         gp::GdiplusShutdown(token);
         if status != 0 {
-            return Err(format!("PNG-fel {status}."));
+            return Err(format!("PNG error {status}."));
         }
         Ok(result)
     }
