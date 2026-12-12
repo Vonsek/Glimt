@@ -1,0 +1,380 @@
+use super::{Action, App, Phase};
+use glimt::screen::{wide, Target};
+use windows_sys::{
+    core::w,
+    Win32::{Foundation::*, Graphics::Gdi::*},
+};
+
+type Box2d = (i32, i32, i32, i32);
+const BG: u32 = 0x141820;
+const PANEL: u32 = 0x202631;
+const SURFACE: u32 = 0x2d3643;
+const HOVER: u32 = 0x394554;
+const TEXT: u32 = 0xf5f7fb;
+const SOFT: u32 = 0xb1bdce;
+const MINT: u32 = 0x69edc1;
+const TINT: u32 = 0x1e403d;
+const INK: u32 = 0x0d2923;
+const RED: u32 = 0xff787f;
+const fn rgb(c: u32) -> u32 {
+    (c & 255) << 16 | c & 0xff00 | (c >> 16) & 255
+}
+
+pub struct Hit {
+    pub action: Action,
+    bounds: Box2d,
+}
+impl Hit {
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        let (l, t, w, h) = self.bounds;
+        x >= l && x < l + w && y >= t && y < t + h
+    }
+}
+
+struct Canvas {
+    dc: HDC,
+    s: f32,
+    hover: Option<Action>,
+    focus: Option<Action>,
+    hits: Vec<Hit>,
+}
+impl Canvas {
+    fn px(&self, n: i32) -> i32 {
+        (n as f32 * self.s).round() as i32
+    }
+    fn rect(&self, (x, y, w, h): Box2d) -> RECT {
+        RECT {
+            left: self.px(x),
+            top: self.px(y),
+            right: self.px(x + w),
+            bottom: self.px(y + h),
+        }
+    }
+    fn fill(&self, b: Box2d, r: i32, color: u32) {
+        let area = self.rect(b);
+        unsafe {
+            let brush = GetStockObject(DC_BRUSH);
+            SelectObject(self.dc, brush);
+            SetDCBrushColor(self.dc, rgb(color));
+            let d = self.px(r * 2);
+            RoundRect(
+                self.dc,
+                area.left,
+                area.top,
+                area.right + 1,
+                area.bottom + 1,
+                d,
+                d,
+            );
+        }
+    }
+    fn text(&self, b: Box2d, t: &str, size: i32, color: u32, weight: i32, center: bool) {
+        unsafe {
+            let face = if weight == 0 {
+                w!("Segoe Fluent Icons")
+            } else {
+                w!("Segoe UI")
+            };
+            let font = CreateFontW(
+                -self.px(size),
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                0,
+                0,
+                CLEARTYPE_QUALITY as u32,
+                0,
+                face,
+            );
+            let old = SelectObject(self.dc, font);
+            SetTextColor(self.dc, rgb(color));
+            let flags = DT_SINGLELINE
+                | DT_VCENTER
+                | DT_NOPREFIX
+                | DT_END_ELLIPSIS
+                | if center { DT_CENTER } else { DT_LEFT };
+            DrawTextW(self.dc, wide(t).as_ptr(), -1, &mut self.rect(b), flags);
+            SelectObject(self.dc, old);
+            DeleteObject(font);
+        }
+    }
+    fn icon(&self, b: Box2d, t: &str, size: i32, color: u32) {
+        self.text(b, t, size, color, 0, true);
+    }
+    fn button(&mut self, a: Action, b: Box2d, color: u32) {
+        self.hits.push(Hit {
+            action: a,
+            bounds: b,
+        });
+        let (x, y, w, h) = b;
+        if self.focus == Some(a) {
+            self.fill((x - 2, y - 2, w + 4, h + 4), 11, TEXT);
+        }
+        let c = if self.hover == Some(a) {
+            match color {
+                MINT => 0x91f6d5,
+                TINT => 0x275550,
+                RED => 0xffa4aa,
+                _ => HOVER,
+            }
+        } else {
+            color
+        };
+        self.fill(b, 9, c);
+    }
+    fn header(&mut self, shortcut: &str) {
+        self.fill((20, 18, 28, 28), 8, MINT);
+        self.icon((20, 18, 28, 28), "\u{e722}", 18, INK);
+        self.text((58, 12, 100, 38), "Glimt", 22, TEXT, 700, false);
+        self.fill((188, 19, 126, 26), 6, PANEL);
+        self.text((188, 19, 126, 26), shortcut, 13, SOFT, 600, true);
+        for (x, a, glyph) in [
+            (332, Action::Hide, "\u{e921}"),
+            (370, Action::Exit, "\u{e8bb}"),
+        ] {
+            self.button(a, (x, 15, 34, 32), BG);
+            self.icon((x, 15, 34, 32), glyph, 13, SOFT);
+        }
+    }
+    fn ready(&mut self, app: &App) {
+        let video = app.video;
+        self.fill((20, 64, 380, 48), 12, PANEL);
+        for (x, a, glyph, title, active) in [
+            (24, Action::Photo, "\u{e722}", "Skärmdump", !video),
+            (212, Action::Video, "\u{e714}", "Inspelning", video),
+        ] {
+            self.button(a, (x, 68, 184, 40), if active { SURFACE } else { PANEL });
+            self.icon(
+                (x + 22, 68, 32, 40),
+                glyph,
+                18,
+                if active { MINT } else { SOFT },
+            );
+            self.text(
+                (x + 60, 68, 122, 40),
+                title,
+                15,
+                if active { TEXT } else { SOFT },
+                600,
+                false,
+            );
+        }
+        self.text((21, 124, 360, 25), "Källa", 14, SOFT, 600, false);
+        self.button(Action::Source, (20, 155, 380, 48), PANEL);
+        let glyph = match app.source.0 {
+            Target::Region(_) => "\u{e7a8}",
+            Target::Window { .. } => "\u{e737}",
+            _ => "\u{e7f4}",
+        };
+        self.icon((28, 155, 36, 48), glyph, 18, SOFT);
+        self.text((70, 155, 282, 48), &app.source.1, 15, TEXT, 500, false);
+        self.icon((354, 155, 40, 48), "\u{e70d}", 13, SOFT);
+        if video {
+            for (x, a, glyph, title, on) in [
+                (20, Action::Mic, "\u{e720}", "Mikrofon", app.sound.mic),
+                (
+                    215,
+                    Action::System,
+                    "\u{e767}",
+                    "Datorljud",
+                    app.sound.desktop,
+                ),
+            ] {
+                let c = if on { MINT } else { SOFT };
+                self.button(a, (x, 216, 185, 46), if on { TINT } else { PANEL });
+                self.icon((x + 7, 216, 34, 46), glyph, 17, c);
+                self.text(
+                    (x + 44, 216, 91, 46),
+                    title,
+                    14,
+                    if on { TEXT } else { SOFT },
+                    600,
+                    false,
+                );
+                self.fill((x + 139, 230, 33, 18), 9, if on { MINT } else { 0x556172 });
+                self.fill(
+                    (x + if on { 156 } else { 142 }, 233, 12, 12),
+                    6,
+                    if on { INK } else { TEXT },
+                );
+            }
+        }
+        let y = if video { 282 } else { 214 };
+        self.button(Action::Start, (20, y, 380, 48), MINT);
+        if video {
+            self.fill((113, y + 17, 14, 14), 7, INK);
+        } else {
+            self.icon((106, y, 32, 48), "\u{e722}", 19, INK);
+        }
+        self.text(
+            (if video { 139 } else { 145 }, y, 230, 48),
+            if video {
+                "Starta inspelning"
+            } else {
+                "Ta skärmdump"
+            },
+            16,
+            INK,
+            650,
+            false,
+        );
+        if app.image.is_some() {
+            self.text((22, y + 52, 256, 32), &app.status, 13, SOFT, 400, false);
+            self.button(Action::Reveal, (294, y + 53, 106, 32), BG);
+            self.text((294, y + 53, 106, 32), "Visa fil  ↗", 13, MINT, 600, true);
+        } else {
+            let note = if video {
+                "MP4 i full upplösning  ·  Välj format efteråt"
+            } else {
+                "PNG  ·  Sparas i Bilder och kopieras till urklipp"
+            };
+            self.text((15, y + 51, 390, 34), note, 13, SOFT, 400, true);
+        }
+    }
+    fn review(&mut self, app: &App) {
+        let Some(r) = &app.review else {
+            return;
+        };
+        self.text(
+            (20, 61, 380, 32),
+            "Inspelningen är sparad",
+            20,
+            TEXT,
+            600,
+            false,
+        );
+        self.text(
+            (20, 94, 388, 24),
+            "Välj fil att dela. Originalet ligger kvar i Videor.",
+            14,
+            SOFT,
+            400,
+            false,
+        );
+        for (i, (a, title, sub)) in [
+            (Action::Original, "Original", "Full storlek"),
+            (Action::Discord, "Discord", "Högst 19 MB"),
+            (Action::Gif, "GIF", "Utan ljud"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let x = 20 + i as i32 * 129;
+            let selected = r.selected == *a;
+            self.button(*a, (x, 135, 122, 72), if selected { TINT } else { PANEL });
+            self.text(
+                (x, 143, 122, 26),
+                title,
+                16,
+                if selected { MINT } else { TEXT },
+                650,
+                true,
+            );
+            self.text((x, 170, 122, 25), sub, 13, SOFT, 400, true);
+        }
+        let path = r.path();
+        let size = path
+            .metadata()
+            .map(|m| format!("{:.2} MB", m.len() as f64 / 1e6).replace('.', ","))
+            .unwrap_or_else(|_| "Fil saknas".into());
+        self.text(
+            (20, 212, 275, 32),
+            &path.file_name().unwrap_or_default().to_string_lossy(),
+            13,
+            SOFT,
+            400,
+            false,
+        );
+        self.text((296, 212, 104, 32), &size, 14, TEXT, 600, true);
+        self.button(Action::Copy, (20, 251, 230, 46), MINT);
+        self.text(
+            (20, 251, 230, 46),
+            if app.status == "Kopierad" {
+                "Kopierad ✓"
+            } else {
+                "Kopiera fil"
+            },
+            15,
+            INK,
+            650,
+            true,
+        );
+        self.button(Action::Reveal, (260, 251, 140, 46), PANEL);
+        self.text((260, 251, 140, 46), "Visa fil  ↗", 15, TEXT, 600, true);
+        self.button(Action::New, (90, 305, 240, 34), BG);
+        self.text((90, 305, 240, 34), "Ny inspelning", 14, SOFT, 600, true);
+        if app.status == "Ryms redan" {
+            self.text((16, 306, 96, 32), &app.status, 12, MINT, 500, false);
+        }
+    }
+    fn render(&mut self, app: &App) {
+        let (w, h) = app.size();
+        self.fill((0, 0, w, h), 0, BG);
+        if let Phase::Recording(_, time) = &app.phase {
+            let label = time
+                .map(|t| {
+                    let s = t.elapsed().as_secs();
+                    format!("{:02}:{:02}", s / 60, s % 60)
+                })
+                .unwrap_or_else(|| "Startar".into());
+            self.fill((16, 21, 12, 12), 6, RED);
+            self.text((39, 0, 80, 54), &label, 16, TEXT, 600, false);
+            self.button(Action::Stop, (116, 8, 104, 38), RED);
+            self.fill((130, 22, 10, 10), 2, 0x391317);
+            self.text((149, 8, 69, 38), "Stoppa", 14, 0x391317, 650, false);
+            return;
+        }
+        self.header(app.win.shortcut);
+        match &app.phase {
+            Phase::Ready => self.ready(app),
+            Phase::Review => self.review(app),
+            Phase::Busy(label) => {
+                self.text((10, 74, 400, 36), label, 18, TEXT, 600, true);
+                self.text(
+                    (10, 112, 400, 25),
+                    "Originalet behålls",
+                    14,
+                    SOFT,
+                    400,
+                    true,
+                );
+            }
+            Phase::Recording(..) => {}
+        }
+    }
+}
+
+impl App {
+    pub fn paint(&mut self) {
+        unsafe {
+            let s = self.win.scale();
+            let (w, h) = self.size();
+            let output = GetDC(self.win.handle);
+            let dc = CreateCompatibleDC(output);
+            let mut canvas = Canvas {
+                dc,
+                s,
+                focus: self.focus,
+                hover: self.hover,
+                hits: Vec::new(),
+            };
+            let (w, h) = (canvas.px(w), canvas.px(h));
+            let bitmap = CreateCompatibleBitmap(output, w, h);
+            let old = SelectObject(dc, bitmap);
+            SetBkMode(dc, TRANSPARENT as i32);
+            SelectObject(dc, GetStockObject(NULL_PEN));
+            canvas.render(self);
+            self.hits = canvas.hits;
+            BitBlt(output, 0, 0, w, h, dc, 0, 0, SRCCOPY);
+            SelectObject(dc, old);
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+            ReleaseDC(self.win.handle, output);
+        }
+    }
+}

@@ -1,0 +1,458 @@
+#![windows_subsystem = "windows"]
+mod desktop;
+mod view;
+
+use desktop::{Window, CLOSE, EVENT, REDRAW, WAKE};
+use glimt::{
+    audio::Sound,
+    media::{self, Outcome, Preset},
+    record::record,
+    screen::{new_path, snapshot, wide, Area, Target},
+};
+use std::{
+    path::PathBuf,
+    ptr::null_mut,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Sender},
+        Arc,
+    },
+    thread,
+    time::Instant,
+};
+use windows_sys::{
+    core::w,
+    Win32::{
+        Foundation::*,
+        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    Hide,
+    Exit,
+    Photo,
+    Video,
+    Source,
+    Mic,
+    System,
+    Start,
+    Stop,
+    Original,
+    Discord,
+    Gif,
+    Copy,
+    Reveal,
+    New,
+}
+
+enum Event {
+    Started,
+    Captured(Outcome<(PathBuf, bool)>),
+    Recorded(Outcome<PathBuf>),
+    Exported(Preset, Outcome<PathBuf>),
+}
+
+enum Phase {
+    Ready,
+    Recording(Arc<AtomicBool>, Option<Instant>),
+    Busy(&'static str),
+    Review,
+}
+
+struct Review {
+    original: PathBuf,
+    discord: Option<PathBuf>,
+    gif: Option<PathBuf>,
+    selected: Action,
+}
+impl Review {
+    fn path(&self) -> &PathBuf {
+        match self.selected {
+            Action::Discord => self.discord.as_ref(),
+            Action::Gif => self.gif.as_ref(),
+            _ => None,
+        }
+        .unwrap_or(&self.original)
+    }
+}
+
+struct App {
+    win: Window,
+    phase: Phase,
+    video: bool,
+    source: (Target, String),
+    sound: Sound,
+    review: Option<Review>,
+    image: Option<PathBuf>,
+    status: String,
+    tx: Sender<Event>,
+    hover: Option<Action>,
+    focus: Option<Action>,
+    hits: Vec<view::Hit>,
+}
+
+fn notify(hwnd: usize, tx: &Sender<Event>, event: Event) {
+    if tx.send(event).is_ok() {
+        unsafe {
+            PostMessageW(hwnd as HWND, EVENT, 0, 0);
+        }
+    }
+}
+
+impl App {
+    fn size(&self) -> (i32, i32) {
+        match self.phase {
+            Phase::Recording(..) => (228, 54),
+            Phase::Review => (420, 352),
+            Phase::Busy(_) => (420, 176),
+            Phase::Ready if self.video => (420, 374),
+            Phase::Ready => (420, 306),
+        }
+    }
+    fn show(&mut self, center: bool) {
+        self.hover = None;
+        self.focus = None;
+        self.win.show(
+            self.size(),
+            matches!(self.phase, Phase::Recording(..)),
+            center,
+        );
+        self.paint();
+    }
+    fn start(&mut self) -> Outcome<()> {
+        let file = new_path(self.video)?;
+        let source = self.source.0;
+        source.bounds()?;
+        self.image = None;
+        self.status.clear();
+        let tx = self.tx.clone();
+        let hwnd = self.win.handle as usize;
+        self.win.hide();
+        if self.video {
+            let sound = self.sound;
+            let stop = Arc::new(AtomicBool::new(false));
+            self.phase = Phase::Recording(stop.clone(), None);
+            self.show(true);
+            unsafe {
+                SetTimer(self.win.handle, 1, 500, None);
+            }
+            thread::spawn(move || {
+                let result = record(source, sound, &file, &stop, || {
+                    notify(hwnd, &tx, Event::Started)
+                });
+                notify(hwnd, &tx, Event::Recorded(result.map(|_| file)));
+            });
+        } else {
+            self.phase = Phase::Busy("Sparar bild…");
+            thread::spawn(move || {
+                let result = snapshot(source, &file, Some(hwnd));
+                notify(
+                    hwnd,
+                    &tx,
+                    Event::Captured(result.map(|copied| (file, copied))),
+                );
+            });
+        }
+        Ok(())
+    }
+    fn stop(&mut self) {
+        if let Phase::Recording(stop, _) = &self.phase {
+            stop.store(true, Ordering::Release);
+            unsafe {
+                KillTimer(self.win.handle, 1);
+            }
+            self.win.hide();
+            self.phase = Phase::Busy("Sparar originalet…");
+            unsafe {
+                SetTimer(self.win.handle, 2, 650, None);
+            }
+        }
+    }
+    fn select(&mut self, action: Action) {
+        let Some(review) = &mut self.review else {
+            return;
+        };
+        let preset = match action {
+            Action::Discord if review.discord.is_none() => Preset::Discord,
+            Action::Gif if review.gif.is_none() => Preset::Gif,
+            _ => {
+                review.selected = action;
+                self.status.clear();
+                return;
+            }
+        };
+        let input = review.original.clone();
+        let tx = self.tx.clone();
+        let hwnd = self.win.handle as usize;
+        self.phase = Phase::Busy(if preset == Preset::Gif {
+            "Skapar GIF…"
+        } else {
+            "Komprimerar till 19 MB…"
+        });
+        self.show(true);
+        thread::spawn(move || {
+            notify(
+                hwnd,
+                &tx,
+                Event::Exported(preset, media::export(&input, preset)),
+            )
+        });
+    }
+    fn receive(&mut self, event: Event) {
+        if let Event::Started = event {
+            if let Phase::Recording(_, time) = &mut self.phase {
+                *time = Some(Instant::now());
+            }
+            return;
+        }
+        unsafe {
+            KillTimer(self.win.handle, 1);
+            KillTimer(self.win.handle, 2);
+        }
+        self.status.clear();
+        let result = match event {
+            Event::Started => return,
+            Event::Captured(result) => result.map(|(file, copied)| {
+                self.image = Some(file);
+                self.status = if copied {
+                    "Sparad och kopierad"
+                } else {
+                    "Sparad · urklipp upptaget"
+                }
+                .into();
+            }),
+            Event::Recorded(result) => result.map(|path| {
+                self.review = Some(Review {
+                    original: path,
+                    discord: None,
+                    gif: None,
+                    selected: Action::Original,
+                });
+            }),
+            Event::Exported(preset, result) => result.map(|path| {
+                if let Some(r) = &mut self.review {
+                    match preset {
+                        Preset::Discord => {
+                            if path == r.original {
+                                self.status = "Ryms redan".into();
+                            }
+                            r.discord = Some(path);
+                            r.selected = Action::Discord;
+                        }
+                        Preset::Gif => {
+                            r.gif = Some(path);
+                            r.selected = Action::Gif;
+                        }
+                    }
+                }
+            }),
+        };
+        self.phase = if self.review.is_some() {
+            Phase::Review
+        } else {
+            Phase::Ready
+        };
+        self.show(self.video);
+        if let Err(e) = result {
+            self.win.alert(&e);
+        }
+    }
+
+    fn perform(&mut self, action: Action) -> Outcome<bool> {
+        if matches!(self.phase, Phase::Busy(_)) {
+            return Ok(true);
+        }
+        if matches!(self.phase, Phase::Recording(..)) {
+            self.stop();
+            return Ok(true);
+        }
+        match action {
+            Action::Exit => return Ok(false),
+            Action::Hide => self.win.hide(),
+            Action::Photo | Action::Video | Action::New => {
+                self.review = None;
+                self.image = None;
+                self.status.clear();
+                self.phase = Phase::Ready;
+                if action != Action::New {
+                    self.video = action == Action::Video;
+                }
+                self.show(false);
+            }
+            Action::Source => {
+                if let Some(target) = self.win.choose() {
+                    self.source = target;
+                }
+                self.show(false);
+            }
+            Action::System => self.sound.desktop = !self.sound.desktop,
+            Action::Mic => self.sound.mic = !self.sound.mic,
+            Action::Start => self.start()?,
+            Action::Stop => self.stop(),
+            Action::Discord | Action::Gif | Action::Original => self.select(action),
+            Action::Reveal | Action::Copy => {
+                let file = self
+                    .review
+                    .as_ref()
+                    .map(Review::path)
+                    .or(self.image.as_ref())
+                    .ok_or("Ingen sparad fil.")?;
+                if action == Action::Copy {
+                    self.win.copy_file(file)?;
+                    self.status = "Kopierad".into();
+                } else {
+                    self.win.reveal(file)?;
+                }
+            }
+        }
+        Ok(true)
+    }
+    fn hotkey(&mut self) {
+        match self.phase {
+            Phase::Recording(..) => self.stop(),
+            Phase::Busy(_) => {}
+            Phase::Ready | Phase::Review => self.show(true),
+        }
+    }
+    fn action_at(&self, point: isize) -> Option<Action> {
+        let scale = self.win.scale();
+        let x = (point as i16 as f32 / scale) as i32;
+        let y = ((point >> 16) as i16 as f32 / scale) as i32;
+        self.hits
+            .iter()
+            .find(|h| h.contains(x, y))
+            .map(|h| h.action)
+    }
+    fn keyboard(&mut self, key: u16) -> Option<Action> {
+        match key {
+            VK_ESCAPE => Some(Action::Hide),
+            VK_RETURN | VK_SPACE => self.focus.or(Some(match self.phase {
+                Phase::Ready => Action::Start,
+                Phase::Review => Action::Copy,
+                _ => Action::Stop,
+            })),
+            VK_TAB if !self.hits.is_empty() => {
+                let prev = unsafe { GetKeyState(VK_SHIFT as i32) < 0 };
+                let n = self.hits.len();
+                let index = self.hits.iter().position(|h| Some(h.action) == self.focus);
+                let next = if prev {
+                    (index.unwrap_or(0) + n - 1) % n
+                } else {
+                    index.map_or(0, |i| (i + 1) % n)
+                };
+                self.focus = Some(self.hits[next].action);
+                None
+            }
+            _ => None,
+        }
+    }
+}
+
+fn main() {
+    let win = match Window::create() {
+        Ok(Some(w)) => w,
+        Ok(None) => return,
+        Err(e) => {
+            unsafe {
+                MessageBoxW(null_mut(), wide(&e).as_ptr(), w!("Glimt"), MB_ICONERROR);
+            }
+            return;
+        }
+    };
+    let (tx, rx) = mpsc::channel();
+    let mut app = App {
+        win,
+        tx,
+        phase: Phase::Ready,
+        video: false,
+        source: (
+            Target::Desktop,
+            format!("Alla skärmar  ·  {}", Area::desktop().label()),
+        ),
+        sound: Sound::default(),
+        review: None,
+        image: None,
+        status: String::new(),
+        hits: Vec::new(),
+        hover: None,
+        focus: None,
+    };
+    app.show(true);
+    unsafe {
+        let hwnd = app.win.handle;
+        let mut msg = MSG::default();
+        let mut down = None;
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            let mut action = None;
+            match msg.message {
+                CLOSE => action = Some(Action::Exit),
+                WM_HOTKEY => app.hotkey(),
+                WAKE if msg.wParam == 1 => {
+                    if IsWindowVisible(hwnd) != 0 {
+                        app.show(false);
+                    }
+                }
+                WAKE if msg.wParam == 2 && msg.lParam as u32 == WM_RBUTTONUP => {
+                    app.show(true);
+                }
+                WAKE if msg.wParam == 0 || msg.lParam as u32 == WM_LBUTTONUP => app.hotkey(),
+                WAKE => continue,
+                EVENT => {
+                    while let Ok(ev) = rx.try_recv() {
+                        app.receive(ev);
+                    }
+                }
+                WM_TIMER if msg.wParam == 2 => {
+                    KillTimer(hwnd, 2);
+                    if matches!(app.phase, Phase::Busy(_)) {
+                        app.show(true);
+                    }
+                }
+                WM_TIMER | REDRAW => {}
+                WM_MOUSEMOVE => {
+                    let hover = app.action_at(msg.lParam);
+                    SetCursor(LoadCursorW(
+                        null_mut(),
+                        if hover.is_some() { IDC_HAND } else { IDC_ARROW },
+                    ));
+                    if app.hover == hover {
+                        continue;
+                    }
+                    app.hover = hover;
+                }
+                WM_LBUTTONDOWN => {
+                    down = app.action_at(msg.lParam);
+                    if down.is_none() {
+                        ReleaseCapture();
+                        SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+                    }
+                }
+                WM_LBUTTONUP => {
+                    app.focus = None;
+                    if down == app.action_at(msg.lParam) {
+                        action = down;
+                    }
+                    down = None;
+                }
+                WM_KEYDOWN => action = app.keyboard(msg.wParam as u16),
+                _ => {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                    continue;
+                }
+            }
+            if let Some(a) = action {
+                match app.perform(a) {
+                    Ok(false) => break,
+                    Ok(true) => {}
+                    Err(e) => app.win.alert(&e),
+                }
+            }
+            if IsWindowVisible(hwnd) != 0 {
+                app.paint();
+            }
+        }
+    }
+}
