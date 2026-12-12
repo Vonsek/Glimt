@@ -124,7 +124,11 @@ impl Overlay {
                         a.w,
                         a.h,
                         BLENDFUNCTION {
-                            SourceConstantAlpha: 181,
+                            SourceConstantAlpha: if self.editor.selection.is_some() {
+                                115
+                            } else {
+                                181
+                            },
                             ..Default::default()
                         },
                     );
@@ -332,5 +336,66 @@ pub fn pick(win: &Window) -> Outcome<Option<Area>> {
     match Overlay::new(win)?.run(None)? {
         Finish::Region(r) if r.w >= 8 && r.h >= 8 => Ok(Some(r)),
         _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dim_only_outside_the_crop() {
+        unsafe {
+            let hwnd = CreateWindowExW(
+                0,
+                w!("STATIC"),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                128,
+                96,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            assert!(!hwnd.is_null());
+            let editor = Editor::new(128, 96);
+            let desktop = editor.frame;
+            let mut view = Overlay {
+                hwnd,
+                desktop,
+                editor,
+                base: Surface::blank(128, 96).unwrap(),
+                canvas: Surface::blank(128, 96).unwrap(),
+                bar: Toolbar::new(desktop, desktop, 1.),
+                previous: None,
+            };
+            view.bar.hidden = true;
+            PatBlt(view.base.dc, 0, 0, 128, 96, WHITENESS);
+            let dc = view.canvas.dc;
+            let level = |x| GetPixel(dc, x, 50) & 255;
+            view.compose(true);
+            let initial = level(10);
+            view.editor.begin((25, 25));
+            view.editor.update((105, 80));
+            view.compose(true);
+            println!(
+                "initial={initial} outside={} inside={}",
+                level(10),
+                level(50)
+            );
+            assert_eq!(initial, 181);
+            assert_eq!(level(10), 115);
+            assert_eq!(level(50), 255);
+            view.editor.end((80, 75));
+            view.compose(true);
+            assert_eq!(level(95), 115);
+            view.compose(false);
+            assert_eq!(level(50), 255);
+            view.editor.undo();
+            view.compose(true);
+            assert_eq!(level(10), initial);
+        }
     }
 }
