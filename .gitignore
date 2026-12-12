@@ -1,6 +1,9 @@
 /target/
 /work/
 /outputs/
+/media/
+/ffmpeg.exe
+/ffprobe.exe
 *.mp4
 *.gif
 *.wav
