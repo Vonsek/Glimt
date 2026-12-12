@@ -32,18 +32,19 @@ On HDR monitors the desktop editor requests a floating-point frame and converts 
 ## Record
 
 1. Click **Record** in the frozen toolbar to return to live video. A selected area carries over. You can also use **Recording** in the main panel.
-2. Open **Source** to select all displays, a single display, an area or a visible window. Restore minimized windows before selecting them.
+2. Without a crop, recording defaults to the display under the pointer when you press Print Screen or enter Recording. The mint rectangle marks the selected screen. Glimt numbers screens by position. Open **Record from** to select all displays, a single display, an area or a visible window. Restore minimized windows before selecting them.
 3. Toggle **Microphone** and **System audio** independently. Both start off. The inputs use the Windows default devices. System audio captures the playback device even for a single-window recording.
 4. Choose **30 FPS**, **60 FPS** (default) or **120 FPS**. The choice lasts until you quit Glimt. Actual frame delivery depends on the display refresh rate, capture area and encoder. The file may contain repeated frames, especially across multiple 4K displays.
-5. Click **Start recording**. Use **Stop** or Print Screen to finish.
+5. Click **Start recording**. Press **Ctrl + Shift + F10** from your game to stop without clicking. Glimt registers this shortcut only during recording. If another app owns it, use **Print Screen** or the shortcut on the stop bar.
 
 | Format | Result |
 | --- | --- |
 | Original | MP4 saved automatically at source resolution and the selected target frame rate. No file size cap. |
 | Discord | H.264 MP4 limited to 19,000,000 bytes. An existing H.264 original within budget is reused. |
+| AV1 | AV1 MP4 limited to 19,000,000 bytes. Requires a compatible player. Software encoding can take longer. |
 | GIF | Silent looping animation at 12 fps, up to 800 × 600. No 19 MB limit. |
 
-Choose a format, then **Copy file** or **Show file**. Exports keep the original. The Discord preset adapts bitrate, dimensions and frame rate to duration, checks the final size and rejects excessively long clips if necessary. Actual upload limits depend on the receiving account or server. Glimt does not upload recordings.
+Choose a format, then **Copy file** or **Show file**. Exports keep the original. Both size-limited presets use Lanczos scaling and favor quality over encoding speed. A shorter clip gives each second more of the 19 MB budget. The Discord preset adapts bitrate, dimensions and frame rate to duration, checks the final size and rejects excessively long clips if necessary. Actual upload limits depend on the receiving account or server. Glimt does not upload recordings.
 
 Recording tries NVIDIA hardware encoding first, including HEVC for frames wider or taller than 4096 pixels. A software H.264 fallback is available on startup failure. Some odd dimensions require a one-pixel adjustment. Protected windows may appear black. Capturing multiple 4K displays, long GIFs or software encoding can be resource intensive. Audio capture writes temporary PCM tracks to the destination during recording, then mixes them to AAC. Allow enough disk space for the original and the temporary files.
 
