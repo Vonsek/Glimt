@@ -22,7 +22,7 @@ pub const REDRAW: u32 = WM_APP + 11;
 pub const CLOSE: u32 = WM_APP + 12;
 pub const WAKE: u32 = WM_APP + 13;
 pub const EVENT: u32 = WM_APP + 14;
-const CLASS: *const u16 = w!("Glimt.Control.1");
+pub const CLASS: *const u16 = w!("Glimt.Control.1");
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     // Pass events to the outer message loop, keeping Rust state out of reentrant callbacks.
@@ -57,7 +57,7 @@ impl Window {
     pub fn create() -> Outcome<Option<Self>> {
         unsafe {
             SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            let existing = FindWindowW(CLASS, null());
+            let existing = FindWindowW(CLASS, w!("Glimt"));
             if !existing.is_null() {
                 PostMessageW(existing, WAKE, 0, 0);
                 return Ok(None);
@@ -324,93 +324,18 @@ impl Window {
             ) as usize;
             DestroyMenu(menu);
             if choice == 60000 {
-                return self
-                    .region()
-                    .map(|area| (Target::Region(area), format!("Area  ·  {}", area.label())));
+                return match crate::freeze::pick(self) {
+                    Ok(area) => {
+                        area.map(|r| (Target::Region(r), format!("Area  ·  {}", r.label())))
+                    }
+                    Err(e) => {
+                        self.alert(&e);
+                        None
+                    }
+                };
             }
             items.get(choice.checked_sub(1)?).cloned()
         }
-    }
-    unsafe fn region(&self) -> Option<Area> {
-        let r = Area::desktop();
-        let mask = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-            CLASS,
-            w!("Select area"),
-            WS_POPUP,
-            r.x,
-            r.y,
-            r.w,
-            r.h,
-            null_mut(),
-            null_mut(),
-            GetModuleHandleW(null()),
-            null(),
-        );
-        if mask.is_null() {
-            return None;
-        }
-        self.hide();
-        SetLayeredWindowAttributes(mask, 0x0000ff00, 105, LWA_ALPHA | LWA_COLORKEY);
-        ShowWindow(mask, SW_SHOW);
-        SetForegroundWindow(mask);
-        let mut start = None;
-        let mut msg = MSG::default();
-        let key = CreateSolidBrush(0x0000ff00);
-        let mut last = RECT::default();
-        let dc = GetDC(mask);
-        let dark = GetStockObject(BLACK_BRUSH);
-        let full = RECT {
-            left: 0,
-            top: 0,
-            right: r.w,
-            bottom: r.h,
-        };
-        FillRect(dc, &full, dark);
-        let selection = loop {
-            if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
-                break None;
-            }
-            let mut p = POINT::default();
-            GetCursorPos(&mut p);
-            SetCursor(LoadCursorW(null_mut(), IDC_CROSS));
-            match msg.message {
-                WM_LBUTTONDOWN => {
-                    start = Some((p.x, p.y));
-                    SetCapture(mask);
-                }
-                WM_MOUSEMOVE | WM_LBUTTONUP => {
-                    if let Some(from) = start {
-                        let area = Area::from_points(from, (p.x, p.y));
-                        if msg.message == WM_LBUTTONUP {
-                            break (area.w >= 8 && area.h >= 8).then_some(area);
-                        }
-                        let x = area.x - r.x;
-                        let y = area.y - r.y;
-                        FillRect(dc, &last, dark);
-                        last = RECT {
-                            left: x,
-                            top: y,
-                            right: x + area.w,
-                            bottom: y + area.h,
-                        };
-                        FillRect(dc, &last, key);
-                        FrameRect(dc, &last, GetStockObject(WHITE_BRUSH));
-                    }
-                }
-                WM_KEYDOWN if msg.wParam == VK_ESCAPE as usize => break None,
-                WM_RBUTTONDOWN | WM_HOTKEY | CLOSE => break None,
-                WM_SETCURSOR | REDRAW | WAKE => {}
-                _ => {
-                    DispatchMessageW(&msg);
-                }
-            }
-        };
-        ReleaseCapture();
-        ReleaseDC(mask, dc);
-        DeleteObject(key);
-        DestroyWindow(mask);
-        selection
     }
 }
 impl Drop for Window {

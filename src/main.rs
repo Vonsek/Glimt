@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 mod desktop;
+mod freeze;
+mod markup;
 mod view;
 
 use desktop::{Window, CLOSE, EVENT, REDRAW, WAKE};
@@ -50,6 +52,7 @@ enum Action {
 
 enum Event {
     Started,
+    Snip(Outcome<(PathBuf, bool)>),
     Captured(Outcome<(PathBuf, bool)>),
     Recorded(Outcome<PathBuf>),
     Exported(Preset, Outcome<PathBuf>),
@@ -123,7 +126,45 @@ impl App {
         );
         self.paint();
     }
+    fn snip(&mut self) -> Outcome<()> {
+        match freeze::capture(&self.win, &mut self.folder)? {
+            freeze::Finish::Cancelled | freeze::Finish::Region(_) => {}
+            freeze::Finish::Record(region) => {
+                self.phase = Phase::Ready;
+                self.review = None;
+                self.image = None;
+                self.video = true;
+                self.source = if let Some(r) = region {
+                    (Target::Region(r), format!("Area  ·  {}", r.label()))
+                } else {
+                    (
+                        Target::Desktop,
+                        format!("All displays  ·  {}", Area::desktop().label()),
+                    )
+                };
+                self.show(true);
+            }
+            freeze::Finish::Capture(shot) => {
+                let hwnd = self.win.handle as usize;
+                let copied = shot.copy(hwnd);
+                let file = new_path(false, self.folder.as_deref())?;
+                self.phase = Phase::Busy("Saving image…");
+                let tx = self.tx.clone();
+                thread::spawn(move || {
+                    notify(
+                        hwnd,
+                        &tx,
+                        Event::Snip(shot.save(&file).map(|_| (file, copied))),
+                    )
+                });
+            }
+        }
+        Ok(())
+    }
     fn start(&mut self) -> Outcome<()> {
+        if !self.video && self.source.0 == Target::Desktop {
+            return self.snip();
+        }
         let file = new_path(self.video, self.folder.as_deref())?;
         let source = self.source.0;
         source.bounds()?;
@@ -216,6 +257,27 @@ impl App {
         self.status.clear();
         let result = match event {
             Event::Started => return,
+            Event::Snip(result) => {
+                self.phase = if self.review.is_some() {
+                    Phase::Review
+                } else {
+                    Phase::Ready
+                };
+                match result {
+                    Ok((file, copied)) => {
+                        if !copied {
+                            self.win
+                                .alert(&format!("Saved to {}. Clipboard busy.", file.display()));
+                        }
+                        if !self.video {
+                            self.image = Some(file);
+                            self.status = if copied { "Saved and copied" } else { "Saved" }.into();
+                        }
+                    }
+                    Err(e) => self.win.alert(&e),
+                }
+                return;
+            }
             Event::Captured(result) => result.map(|(file, copied)| {
                 self.image = Some(file);
                 self.status = if copied {
@@ -320,7 +382,12 @@ impl App {
         match self.phase {
             Phase::Recording(..) => self.stop(),
             Phase::Busy(_) => {}
-            Phase::Ready | Phase::Review => self.show(true),
+            Phase::Ready | Phase::Review => {
+                if let Err(e) = self.snip() {
+                    self.win.alert(&e);
+                    self.show(true);
+                }
+            }
         }
     }
     fn action_at(&self, point: isize) -> Option<Action> {
@@ -409,7 +476,13 @@ fn main() {
                 WAKE if msg.wParam == 2 && msg.lParam as u32 == WM_RBUTTONUP => {
                     app.show(true);
                 }
-                WAKE if msg.wParam == 0 || msg.lParam as u32 == WM_LBUTTONUP => app.hotkey(),
+                WAKE if msg.wParam == 0 || msg.lParam as u32 == WM_LBUTTONUP => {
+                    if matches!(app.phase, Phase::Recording(..)) {
+                        app.stop();
+                    } else {
+                        app.show(true);
+                    }
+                }
                 WAKE => continue,
                 EVENT => {
                     while let Ok(ev) = rx.try_recv() {

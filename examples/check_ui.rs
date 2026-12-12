@@ -1,14 +1,15 @@
 //! Manual Windows acceptance check. Starts the release, exercises both tabs and
-//! records a short local, silent clip of the desktop. Run only on a test desktop.
+//! copies a synthetic test image to the clipboard, then records a short silent clip.
+//! Run only on a test desktop. Does not save or read previous clipboard contents.
 use glimt::{
     media::{encoder, probe},
-    screen::{new_path, snapshot, Area, Target},
+    screen::{snapshot, Area, Target},
 };
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    ptr::null,
+    ptr::{null, null_mut},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -16,6 +17,8 @@ use windows_sys::{
     core::w,
     Win32::{
         Foundation::*,
+        Graphics::Gdi::*,
+        System::DataExchange::*,
         UI::{HiDpi::*, WindowsAndMessaging::*},
     },
 };
@@ -82,13 +85,19 @@ fn main() {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    let find = || unsafe { FindWindowW(w!("Glimt.Control.1"), null()) };
+    let find = || unsafe { FindWindowW(w!("Glimt.Control.1"), w!("Glimt")) };
     assert!(find().is_null(), "Exit Glimt before checking the UI");
     let program = std::env::args_os()
         .nth(1)
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("target/release/glimt.exe"));
-    let folder = new_path(true, None).unwrap().parent().unwrap().to_owned();
+    let sandbox = std::env::current_dir()
+        .unwrap()
+        .join(format!("target/test-ui-{}", std::process::id()));
+    let folder = sandbox.join("captures");
+    fs::create_dir_all(&folder).unwrap();
+    fs::create_dir_all(sandbox.join("Glimt")).unwrap();
+    fs::write(sandbox.join("Glimt/folder.txt"), folder.to_str().unwrap()).unwrap();
     let files = || {
         fs::read_dir(&folder)
             .unwrap()
@@ -97,7 +106,10 @@ fn main() {
     };
     let before = files();
     let start = Instant::now();
-    let mut proc = Command::new(program).spawn().unwrap();
+    let mut proc = Command::new(program)
+        .env("LOCALAPPDATA", &sandbox)
+        .spawn()
+        .unwrap();
     until(|| !find().is_null() && unsafe { IsWindowVisible(find()) } != 0);
     println!("Visible after {:?}", start.elapsed());
     let hwnd = find();
@@ -123,11 +135,176 @@ fn main() {
         PostMessageW(hwnd, WM_KEYDOWN, 27, 0);
     }
     until(|| unsafe { IsWindowVisible(hwnd) } == 0);
+    let frozen = || unsafe { FindWindowW(w!("Glimt.Control.1"), w!("Glimt Capture")) };
+    let d = Area::desktop();
+    let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.;
+    let main_width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+    let bar_width = (846. * scale) as i32;
+    let left = (main_width - bar_width) / 2 - d.x;
+    let top = (14. * scale) as i32 - d.y;
+    let point = |x: i32, y: i32| ((y << 16) | x) as isize;
+    let edge = if d.x < 0 { -d.x } else { main_width / 2 };
+    let x = edge - 320;
+    let y = 450;
+    let stub = unsafe {
+        CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+            w!("STATIC"),
+            null(),
+            WS_POPUP | WS_VISIBLE | 6,
+            x + d.x - 10,
+            y + d.y - 10,
+            660,
+            380,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        )
+    };
+    assert!(!stub.is_null());
+    unsafe {
+        UpdateWindow(stub);
+    }
+    wait(150);
+    let seq = unsafe { GetClipboardSequenceNumber() };
+    let hot = Instant::now();
     unsafe {
         PostMessageW(hwnd, WM_HOTKEY, 1, 0);
     }
+    until(|| !frozen().is_null() && unsafe { IsWindowVisible(frozen()) } != 0);
+    let overlay = frozen();
+    println!("Frozen in {:?}", hot.elapsed());
+    wait(300);
+    let client = rect(overlay);
+    assert_eq!(
+        (
+            client.left,
+            client.top,
+            client.right - client.left,
+            client.bottom - client.top
+        ),
+        (d.x, d.y, d.w, d.h)
+    );
+    unsafe {
+        DestroyWindow(stub);
+    }
+    let tool = |offset: f32| {
+        let p = point(left + (offset * scale) as i32, top + (26. * scale) as i32);
+        unsafe {
+            PostMessageW(frozen(), WM_LBUTTONDOWN, 1, p);
+            PostMessageW(frozen(), WM_LBUTTONUP, 0, p);
+        }
+        wait(75);
+    };
+    let drag = |sx: i32, sy: i32, ex: i32, ey: i32| {
+        unsafe {
+            PostMessageW(overlay, WM_LBUTTONDOWN, 1, point(x + sx, y + sy));
+            PostMessageW(overlay, WM_MOUSEMOVE, 1, point(x + ex, y + ey));
+            PostMessageW(overlay, WM_LBUTTONUP, 0, point(x + ex, y + ey));
+        }
+        wait(130);
+    };
+    drag(640, 360, 0, 0);
+    assert_eq!(unsafe { GetClipboardSequenceNumber() }, seq);
+    assert_eq!(files(), before);
+    drag(40, 40, 140, 100);
+    tool(270.);
+    drag(200, 40, 290, 130);
+    tool(330.);
+    drag(320, 35, 430, 135);
+    tool(390.);
+    drag(490, 40, 610, 140);
+    tool(450.);
+    drag(45, 235, 45, 235);
+    for ch in "Glimt 4K".encode_utf16() {
+        unsafe {
+            PostMessageW(overlay, WM_CHAR, ch as usize, 0);
+        }
+    }
+    wait(220);
+    assert_eq!(unsafe { GetClipboardSequenceNumber() }, seq);
+    assert_eq!(files(), before);
+    let save = Instant::now();
+    unsafe {
+        PostMessageW(overlay, WM_KEYDOWN, 13, 0);
+    }
+    until(|| unsafe { GetClipboardSequenceNumber() } != seq);
+    println!("Enter to clipboard {:?}", save.elapsed());
+    unsafe {
+        until(|| OpenClipboard(null_mut()) != 0);
+        println!(
+            "DIB {} Bitmap {} owner matches {}",
+            IsClipboardFormatAvailable(8),
+            IsClipboardFormatAvailable(2),
+            GetClipboardOwner() == hwnd
+        );
+        let bitmap = GetClipboardData(2);
+        assert!(
+            !bitmap.is_null(),
+            "Clipboard read failed: {}",
+            GetLastError()
+        );
+        let mut info = BITMAP::default();
+        assert_ne!(
+            GetObjectW(
+                bitmap,
+                size_of::<BITMAP>() as i32,
+                (&mut info as *mut BITMAP).cast()
+            ),
+            0
+        );
+        CloseClipboard();
+        assert_eq!((info.bmWidth, info.bmHeight), (640, 360));
+    }
+    until(|| !files().is_empty());
+    wait(350);
+    let png = files().pop().unwrap();
+    fs::copy(&png, "target/ui-crop.png").unwrap();
+    fs::remove_file(png).unwrap();
+    let decoded = encoder()
+        .unwrap()
+        .args([
+            "-i",
+            "target/ui-crop.png",
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(decoded.stdout.len(), 640 * 360 * 3);
+    let rgb = decoded.stdout.as_chunks::<3>().0;
+    assert!(
+        rgb.iter()
+            .filter(|[r, g, b]| *r > 247 && *g > 247 && *b > 247)
+            .count()
+            > 180000
+    );
+    for (x, y, w, h) in [
+        (0, 0, 150, 160),
+        (175, 0, 125, 160),
+        (310, 0, 130, 160),
+        (475, 0, 162, 165),
+        (0, 200, 440, 150),
+    ] {
+        let reds = (y..y + h)
+            .flat_map(|j| &rgb[j * 640 + x..j * 640 + x + w])
+            .filter(|[r, g, b]| *r > 220 && *g < 120 && *b < 145)
+            .count();
+        println!("red annotation pixels in {x},{y}: {reds}");
+        assert!(reds > 60);
+    }
+    unsafe {
+        PostMessageW(hwnd, WM_HOTKEY, 1, 0);
+    }
+    until(|| !frozen().is_null() && unsafe { IsWindowVisible(frozen()) } != 0);
+    wait(250);
+    tool(85.);
     until(|| unsafe { IsWindowVisible(hwnd) } != 0);
-    press(hwnd, 280, 84);
+    assert!(frozen().is_null());
     press(hwnd, 105, 240);
     press(hwnd, 312, 240);
     snap("record");
@@ -183,4 +360,5 @@ fn main() {
             fs::remove_file(path).unwrap();
         }
     }
+    fs::remove_dir_all(sandbox).unwrap();
 }
