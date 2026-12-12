@@ -130,6 +130,32 @@ fn main() {
         )
         .unwrap();
     };
+    if std::env::args().nth(2).as_deref() == Some("--fps-only") {
+        wait(350);
+        press(hwnd, 300, 88);
+        for (index, x) in [224, 132, 316, 224].into_iter().enumerate() {
+            if index > 0 {
+                press(hwnd, x + 42, 295);
+            }
+            unsafe {
+                let dc = GetDC(hwnd);
+                let dpi = GetDpiForWindow(hwnd) as i32;
+                for left in [132, 224, 316] {
+                    let color = GetPixel(dc, (left + 12) * dpi / 96, 285 * dpi / 96);
+                    assert_ne!(color, CLR_INVALID);
+                    assert_eq!((color >> 8) & 255 > 200, left == x);
+                }
+                ReleaseDC(hwnd, dc);
+            }
+        }
+        snap("fps");
+        unsafe {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+        assert!(proc.wait().unwrap().success());
+        fs::remove_dir_all(sandbox).unwrap();
+        return;
+    }
     snap("photo");
     unsafe {
         PostMessageW(hwnd, WM_KEYDOWN, 27, 0);
@@ -369,7 +395,7 @@ fn main() {
     snap("record");
     press(hwnd, 105, 240);
     press(hwnd, 312, 240);
-    press(hwnd, 211, 357);
+    press(hwnd, 211, 411);
     let bar = rect(hwnd);
     assert!(bar.bottom - bar.top < 180);
     let mut affinity = 0;

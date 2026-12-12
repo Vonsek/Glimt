@@ -13,7 +13,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn capture(target: Target, gpu: bool) -> Outcome<Command> {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FrameRate {
+    Fps30 = 30,
+    #[default]
+    Fps60 = 60,
+    Fps120 = 120,
+}
+impl FrameRate {
+    pub const ALL: [Self; 3] = [Self::Fps30, Self::Fps60, Self::Fps120];
+    pub fn fps(self) -> u32 {
+        self as u32
+    }
+}
+
+fn capture(target: Target, gpu: bool, rate: FrameRate) -> Outcome<Command> {
+    let fps = rate.fps().to_string();
     let rect = target.bounds()?;
     let mut cmd = encoder()?;
     cmd.stdin(Stdio::piped()).stdout(Stdio::null());
@@ -28,7 +43,7 @@ fn capture(target: Target, gpu: bool) -> Outcome<Command> {
         } else {
             ",hwdownload,format=bgra,format=yuv420p"
         };
-        let filter=format!("gfxcapture={src}:dup_frames=1:max_framerate=30:width=-2:height=-2:resize_mode=scale_aspect{conversion}");
+        let filter=format!("gfxcapture={src}:dup_frames=1:max_framerate={fps}:width=-2:height=-2:resize_mode=scale_aspect{conversion}");
         cmd.args(["-filter_complex", &filter]);
     } else {
         cmd.args([
@@ -37,7 +52,7 @@ fn capture(target: Target, gpu: bool) -> Outcome<Command> {
             "-probesize",
             "32",
             "-framerate",
-            "30",
+            &fps,
             "-offset_x",
             &rect.x.to_string(),
             "-offset_y",
@@ -50,7 +65,7 @@ fn capture(target: Target, gpu: bool) -> Outcome<Command> {
             "pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p",
         ]);
     }
-    cmd.args(["-r", "30", "-fps_mode", "cfr"]);
+    cmd.args(["-r", &fps, "-fps_mode", "cfr"]);
     if gpu {
         let codec = if rect.w > 4096 || rect.h > 4096 {
             "hevc_nvenc"
@@ -72,7 +87,7 @@ fn capture(target: Target, gpu: bool) -> Outcome<Command> {
         "-movflags",
         "+frag_keyframe+empty_moov+default_base_moof",
         "-g",
-        "60",
+        &(rate.fps() * 2).to_string(),
     ]);
     Ok(cmd)
 }
@@ -82,9 +97,9 @@ struct Session {
     log: PathBuf,
 }
 impl Session {
-    fn start(target: Target, path: &Path, gpu: bool) -> Outcome<Self> {
+    fn start(target: Target, path: &Path, gpu: bool, rate: FrameRate) -> Outcome<Self> {
         let log = path.with_extension("log");
-        let child = capture(target, gpu)?
+        let child = capture(target, gpu, rate)?
             .arg(path)
             .stderr(File::create(&log).map_err(io)?)
             .spawn()
@@ -156,6 +171,7 @@ impl Drop for TempAudio {
 pub fn record(
     target: Target,
     sound: Sound,
+    rate: FrameRate,
     output: &Path,
     stop: &AtomicBool,
     started: impl FnOnce(),
@@ -179,7 +195,7 @@ pub fn record(
             files.0.push(path);
         }
     }
-    let mut process = Session::start(target, &temp, true)?;
+    let mut process = Session::start(target, &temp, true, rate)?;
     let mut gpu = true;
     let mut notify = Some(started);
     let mut launch = Instant::now();
@@ -194,7 +210,7 @@ pub fn record(
                 && !stop.load(Ordering::Acquire)
             {
                 drop(process);
-                process = Session::start(target, &temp, false)?;
+                process = Session::start(target, &temp, false, rate)?;
                 gpu = false;
                 launch = Instant::now();
                 continue;
@@ -248,6 +264,27 @@ fn combine(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn default_capture_requests_sixty_fps() {
+        let cmd = capture(
+            Target::Region(crate::screen::Area {
+                x: 0,
+                y: 0,
+                w: 640,
+                h: 360,
+            }),
+            true,
+            FrameRate::default(),
+        )
+        .unwrap();
+        let args: Vec<_> = cmd.get_args().collect();
+        for flag in ["-framerate", "-r"] {
+            assert_eq!(
+                args[args.iter().position(|v| *v == flag).unwrap() + 1],
+                "60"
+            );
+        }
+    }
     #[test]
     fn original_video_with_one_or_two_audio_inputs() {
         let dir = PathBuf::from("target").join(format!("mux-{}", std::process::id()));

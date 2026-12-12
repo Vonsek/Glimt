@@ -2,8 +2,8 @@
 use glimt::{
     audio::Sound,
     media::{command, probe, run},
-    record::record,
-    screen::{monitors, snapshot, wide, Area, Target},
+    record::{record, FrameRate},
+    screen::{monitors, snapshot, Area, Target},
 };
 use std::{
     fs,
@@ -18,7 +18,11 @@ use std::{
 };
 use windows_sys::{
     core::w,
-    Win32::UI::{HiDpi::*, WindowsAndMessaging::*},
+    Win32::{
+        Foundation::RECT,
+        Graphics::{Dwm::DwmFlush, Gdi::*},
+        UI::{HiDpi::*, WindowsAndMessaging::*},
+    },
 };
 
 fn main() {
@@ -28,7 +32,7 @@ fn main() {
     let (tx, rx) = mpsc::channel();
     let host = thread::spawn(move || unsafe {
         let hwnd = CreateWindowExW(
-            WS_EX_NOACTIVATE,
+            WS_EX_NOACTIVATE | WS_EX_TOPMOST,
             w!("STATIC"),
             w!("Glimt"),
             WS_POPUP | WS_VISIBLE | WS_BORDER | 1,
@@ -44,17 +48,39 @@ fn main() {
         assert!(!hwnd.is_null());
         tx.send(hwnd as usize).unwrap();
         let mut msg = MSG::default();
-        if std::env::args().nth(1).as_deref() != Some("static") {
-            SetTimer(hwnd, 1, 100, None);
-        }
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            if msg.message == WM_TIMER {
-                SetWindowTextW(hwnd, wide(&format!("Glimt test {}", msg.time)).as_ptr());
+        let moving = std::env::args().nth(1).as_deref() != Some("static");
+        let mut tick = 0u32;
+        'draw: loop {
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                if msg.message == WM_CLOSE {
+                    break 'draw;
+                }
+                DispatchMessageW(&msg);
             }
-            if msg.message == WM_CLOSE {
-                break;
+            if moving {
+                let dc = GetWindowDC(hwnd);
+                for i in 0..12 {
+                    let left = 30 + i * 16;
+                    let brush = if tick & (1 << i) == 0 {
+                        BLACK_BRUSH
+                    } else {
+                        WHITE_BRUSH
+                    };
+                    FillRect(
+                        dc,
+                        &RECT {
+                            left,
+                            top: 30,
+                            right: left + 16,
+                            bottom: 62,
+                        },
+                        GetStockObject(brush),
+                    );
+                }
+                ReleaseDC(hwnd, dc);
+                tick = tick.wrapping_add(1);
             }
-            DispatchMessageW(&msg);
+            assert_eq!(DwmFlush(), 0);
         }
         DestroyWindow(hwnd);
     });
@@ -75,7 +101,17 @@ fn main() {
                 h: 288,
             }),
         ),
-        ("screen", monitors()[0].0),
+        (
+            "screen",
+            monitors()
+                .into_iter()
+                .find(|(t, _)| {
+                    let a = t.bounds().unwrap();
+                    a.x == 0 && a.y == 0
+                })
+                .unwrap()
+                .0,
+        ),
         ("all", Target::Desktop),
     ];
     if let Some(selected) = std::env::args().nth(1) {
@@ -85,6 +121,16 @@ fn main() {
         desktop: std::env::args().any(|a| a == "--desktop-audio"),
         mic: std::env::args().any(|a| a == "--mic"),
     };
+    let rate = std::env::args()
+        .find_map(|arg| {
+            arg.strip_prefix("--fps=").map(|fps| {
+                FrameRate::ALL
+                    .into_iter()
+                    .find(|r| r.fps().to_string() == fps)
+                    .expect("invalid fps")
+            })
+        })
+        .unwrap_or_default();
     for (name, target) in cases {
         if target == window {
             let png = path.with_extension("png");
@@ -99,7 +145,7 @@ fn main() {
                 thread::sleep(Duration::from_secs(3));
                 stop.store(true, Ordering::Release);
             });
-            record(target, sound, &path, &stop, || {})
+            record(target, sound, rate, &path, &stop, || {})
         });
         println!("{name}: {result:?} {:?}", timer.elapsed());
         result.unwrap();
@@ -108,14 +154,54 @@ fn main() {
             .unwrap()
             .args([
                 "-show_entries",
-                "stream=width,height,codec_name,pix_fmt",
+                "stream=width,height,codec_name,pix_fmt,avg_frame_rate",
                 "-of",
                 "csv=p=0",
             ])
             .arg(&path))
         .unwrap();
+        let area = target.bounds().unwrap();
+        let pixels = command("ffmpeg.exe")
+            .unwrap()
+            .arg("-i")
+            .arg(&path)
+            .args([
+                "-vf",
+                &format!(
+                    "crop=192:32:{}:{},scale=12:1:flags=area,format=gray",
+                    60 - area.x,
+                    60 - area.y
+                ),
+                "-fps_mode",
+                "passthrough",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .output()
+            .unwrap();
         fs::remove_file(&path).unwrap();
+        assert!(
+            pixels.status.success(),
+            "{}",
+            String::from_utf8_lossy(&pixels.stderr)
+        );
+        let mut ticks: Vec<_> = pixels
+            .stdout
+            .as_chunks::<12>()
+            .0
+            .iter()
+            .map(|row| row.iter().fold(0u16, |v, b| (v << 1) | u16::from(*b > 128)))
+            .collect();
+        let total = ticks.len();
+        ticks.dedup();
+        println!(
+            "{} changes / {total} frames, {:.1} distinct fps",
+            ticks.len(),
+            ticks.len() as f64 / clip.duration
+        );
         println!("{info} {clip:?}");
+        assert!(info.contains(&format!(",{}/1", rate.fps())));
         assert_eq!(clip.sound, sound.mic || sound.desktop);
         let r = target.bounds().unwrap();
         assert!(info.contains(&format!("{},{}", r.w, r.h)));

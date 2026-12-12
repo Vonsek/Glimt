@@ -9,7 +9,7 @@ use desktop::{Window, CLOSE, EVENT, REDRAW, WAKE};
 use glimt::{
     audio::Sound,
     media::{self, Outcome, Preset},
-    record::record,
+    record::{record, FrameRate},
     screen::{new_path, snapshot, wide, Area, Target},
 };
 use std::{
@@ -41,6 +41,7 @@ enum Action {
     Folder,
     Mic,
     System,
+    Rate(FrameRate),
     Start,
     Stop,
     Original,
@@ -89,6 +90,7 @@ struct App {
     video: bool,
     source: (Target, String),
     sound: Sound,
+    rate: FrameRate,
     review: Option<Review>,
     image: Option<PathBuf>,
     folder: Option<PathBuf>,
@@ -113,7 +115,7 @@ impl App {
             Phase::Recording(..) => (228, 54),
             Phase::Review => (420, 352),
             Phase::Busy(_) => (420, 176),
-            Phase::Ready if self.video => (420, 426),
+            Phase::Ready if self.video => (420, 480),
             Phase::Ready => (420, 358),
         }
     }
@@ -176,6 +178,7 @@ impl App {
         self.win.hide();
         if self.video {
             let sound = self.sound;
+            let rate = self.rate;
             let stop = Arc::new(AtomicBool::new(false));
             self.phase = Phase::Recording(stop.clone(), None);
             self.show(true);
@@ -183,7 +186,7 @@ impl App {
                 SetTimer(self.win.handle, 1, 500, None);
             }
             thread::spawn(move || {
-                let result = record(source, sound, &file, &stop, || {
+                let result = record(source, sound, rate, &file, &stop, || {
                     notify(hwnd, &tx, Event::Started)
                 });
                 notify(hwnd, &tx, Event::Recorded(result.map(|_| file)));
@@ -352,6 +355,7 @@ impl App {
                 }
                 self.show(false);
             }
+            Action::Rate(rate) => self.rate = rate,
             Action::System => self.sound.desktop = !self.sound.desktop,
             Action::Folder => {
                 if let Some(folder) = glimt::storage::choose(self.win.handle as usize)? {
@@ -451,6 +455,7 @@ fn main() {
             format!("All displays  ·  {}", Area::desktop().label()),
         ),
         sound: Sound::default(),
+        rate: FrameRate::default(),
         review: None,
         image: None,
         folder,

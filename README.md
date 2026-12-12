@@ -34,11 +34,12 @@ On HDR monitors the desktop editor requests a floating-point frame and converts 
 1. Click **Record** in the frozen toolbar to return to live video. A selected area carries over. You can also use **Recording** in the main panel.
 2. Open **Source** to select all displays, a single display, an area or a visible window. Restore minimized windows before selecting them.
 3. Toggle **Microphone** and **System audio** independently. Both start off. The inputs use the Windows default devices. System audio captures the playback device even for a single-window recording.
-4. Click **Start recording**. Use **Stop** or Print Screen to finish.
+4. Choose **30 FPS**, **60 FPS** (default) or **120 FPS**. The choice lasts until you quit Glimt. Actual frame delivery depends on the display refresh rate, capture area and encoder. The file may contain repeated frames, especially across multiple 4K displays.
+5. Click **Start recording**. Use **Stop** or Print Screen to finish.
 
 | Format | Result |
 | --- | --- |
-| Original | MP4 saved automatically at source resolution and a target of 30 fps. No file size cap. |
+| Original | MP4 saved automatically at source resolution and the selected target frame rate. No file size cap. |
 | Discord | H.264 MP4 limited to 19,000,000 bytes. An existing H.264 original within budget is reused. |
 | GIF | Silent looping animation at 12 fps, up to 800 × 600. No 19 MB limit. |
 
@@ -73,6 +74,7 @@ cargo run --example check_desktop
 cargo run --release --example check_color
 cargo run --example check_audio
 cargo run --example check_video
+cargo run --example check_video -- screen --fps=120
 cargo run --example check_video -- static
 cargo run --example check_video -- window --desktop-audio
 cargo run --example check_ui -- target\release\glimt.exe --send-key

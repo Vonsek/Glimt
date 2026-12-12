@@ -259,8 +259,25 @@ impl Canvas {
                     if on { INK } else { TEXT },
                 );
             }
+            self.text((22, 276, 106, 40), "Frame rate", 15, TEXT, 500, false);
+            for (x, rate) in [132, 224, 316]
+                .into_iter()
+                .zip(glimt::record::FrameRate::ALL)
+            {
+                let active = app.rate == rate;
+                let b = (x, 276, 84, 40);
+                self.button(Action::Rate(rate), b, if active { MINT } else { PANEL });
+                self.text(
+                    b,
+                    &format!("{} FPS", rate.fps()),
+                    14,
+                    if active { INK } else { SOFT },
+                    600,
+                    true,
+                );
+            }
         }
-        let mut y = if video { 276 } else { 216 };
+        let mut y = if video { 330 } else { 216 };
         self.button(Action::Folder, (20, y, 380, 42), PANEL);
         self.icon((28, y, 36, 42), "\u{e8b7}", 17, SOFT);
         self.text((70, y, 64, 42), "Save to", 14, SOFT, 600, false);
@@ -275,7 +292,7 @@ impl Canvas {
             });
         self.text((135, y, 216, 42), &folder, 14, TEXT, 400, false);
         self.icon((354, y, 40, 42), "\u{e70d}", 13, SOFT);
-        y = if video { 334 } else { 266 };
+        y = if video { 388 } else { 266 };
         self.button(Action::Start, (20, y, 380, 48), MINT);
         if video {
             self.fill((137, y + 17, 14, 14), 7, INK);
