@@ -122,7 +122,7 @@ impl Toolbar {
                     Button::Width => c.text(bounds, &format!("{} px", e.width), 13, fg, 600, true),
                     Button::Cancel => c.icon(bounds, "\u{e8bb}", 14, fg),
                     Button::Folder => c.icon(bounds, "\u{e8b7}", 17, fg),
-                    _ => c.text(bounds, label, 14, fg, 600, true),
+                    _ => c.text(bounds, label, 14, fg, 500, true),
                 }
             }
             if !e.dragging() {

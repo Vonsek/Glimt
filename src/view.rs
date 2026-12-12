@@ -125,6 +125,51 @@ impl Canvas {
             gp::GdipDeleteGraphics(g);
         }
     }
+    // Render outlines at the monitor's fractional scale without LCD subpixel fringes.
+    unsafe fn draw_label(&self, b: Box2d, t: &str, color: u32, center: bool) -> bool {
+        use std::ptr::null_mut;
+        let mut font = null_mut();
+        let mut graphics = null_mut();
+        let mut format = null_mut();
+        let mut brush = null_mut();
+        let (x, y, w, h) = b;
+        let rect = gp::RectF {
+            X: x as f32 * self.s,
+            Y: y as f32 * self.s,
+            Width: w as f32 * self.s,
+            Height: h as f32 * self.s,
+        };
+        let success = gp::GdipCreateFontFromDC(self.dc, &mut font) == 0
+            && gp::GdipCreateFromHDC(self.dc, &mut graphics) == 0
+            && gp::GdipSetTextRenderingHint(graphics, gp::TextRenderingHintAntiAlias) == 0
+            && gp::GdipCreateStringFormat(gp::StringFormatFlagsNoWrap, 0, &mut format) == 0
+            && gp::GdipSetStringFormatLineAlign(format, gp::StringAlignmentCenter) == 0
+            && (!center || gp::GdipSetStringFormatAlign(format, gp::StringAlignmentCenter) == 0)
+            && gp::GdipSetStringFormatTrimming(format, gp::StringTrimmingEllipsisCharacter) == 0
+            && gp::GdipCreateSolidFill(0xff000000 | color, &mut brush) == 0
+            && gp::GdipDrawString(
+                graphics,
+                wide(t).as_ptr(),
+                -1,
+                font,
+                &rect,
+                format,
+                brush.cast(),
+            ) == 0;
+        if !brush.is_null() {
+            gp::GdipDeleteBrush(brush.cast());
+        }
+        if !format.is_null() {
+            gp::GdipDeleteStringFormat(format);
+        }
+        if !graphics.is_null() {
+            gp::GdipDeleteGraphics(graphics);
+        }
+        if !font.is_null() {
+            gp::GdipDeleteFont(font);
+        }
+        success
+    }
     pub fn text(&self, b: Box2d, t: &str, size: i32, color: u32, weight: i32, center: bool) {
         unsafe {
             let face = if weight == 0 {
@@ -144,18 +189,20 @@ impl Canvas {
                 DEFAULT_CHARSET as u32,
                 0,
                 0,
-                CLEARTYPE_QUALITY as u32,
+                ANTIALIASED_QUALITY as u32,
                 0,
                 face,
             );
             let old = SelectObject(self.dc, font);
-            SetTextColor(self.dc, rgb(color));
-            let flags = DT_SINGLELINE
-                | DT_VCENTER
-                | DT_NOPREFIX
-                | DT_END_ELLIPSIS
-                | if center { DT_CENTER } else { DT_LEFT };
-            DrawTextW(self.dc, wide(t).as_ptr(), -1, &mut self.rect(b), flags);
+            if weight == 0 || !self.draw_label(b, t, color, center) {
+                SetTextColor(self.dc, rgb(color));
+                let flags = DT_SINGLELINE
+                    | DT_VCENTER
+                    | DT_NOPREFIX
+                    | DT_END_ELLIPSIS
+                    | if center { DT_CENTER } else { DT_LEFT };
+                DrawTextW(self.dc, wide(t).as_ptr(), -1, &mut self.rect(b), flags);
+            }
             SelectObject(self.dc, old);
             DeleteObject(font);
         }
@@ -245,11 +292,11 @@ impl Canvas {
                 self.button(a, (x, 216, 185, 46), if on { TINT } else { PANEL });
                 self.icon((x + 7, 216, 34, 46), glyph, 17, c);
                 self.text(
-                    (x + 44, 216, 91, 46),
+                    (x + 37, 216, 102, 46),
                     title,
                     14,
                     if on { TEXT } else { SOFT },
-                    600,
+                    500,
                     false,
                 );
                 self.fill((x + 139, 230, 33, 18), 9, if on { MINT } else { 0x556172 });

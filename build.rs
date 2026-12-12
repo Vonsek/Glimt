@@ -33,7 +33,13 @@ fn main() {
     }
     icon.extend(images);
     fs::write(out.join("glimt.ico"), icon).unwrap();
-    fs::write(out.join("glimt.rc"), "101 ICON \"glimt.ico\"\n").unwrap();
+    println!("cargo:rerun-if-changed=assets/glimt.manifest");
+    fs::copy("assets/glimt.manifest", out.join("glimt.manifest")).unwrap();
+    fs::write(
+        out.join("glimt.rc"),
+        "101 ICON \"glimt.ico\"\n1 24 \"glimt.manifest\"\n",
+    )
+    .unwrap();
     let kits = PathBuf::from(env::var_os("ProgramFiles(x86)").unwrap_or_default())
         .join(r"Windows Kits\10\bin");
     let rc = fs::read_dir(kits)

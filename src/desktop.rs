@@ -36,6 +36,16 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             PostMessageW(hwnd, CLOSE, 0, 0);
         }
         WM_DPICHANGED => {
+            let r = &*(lp as *const RECT);
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            );
             PostMessageW(hwnd, WAKE, 1, 0);
         }
         TRAY => {
@@ -57,7 +67,6 @@ pub struct Window {
 impl Window {
     pub fn create() -> Outcome<Option<Self>> {
         unsafe {
-            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let existing = FindWindowW(CLASS, w!("Glimt"));
             if !existing.is_null() {
                 PostMessageW(existing, WAKE, 0, 0);

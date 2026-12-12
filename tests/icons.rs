@@ -26,3 +26,9 @@ fn native_icon_sizes_include_175_percent_and_explorer() {
         }
     }
 }
+#[test]
+fn executable_declares_per_monitor_v2() {
+    let exe = std::fs::read(env!("CARGO_BIN_EXE_glimt")).unwrap();
+    let setting = b">PerMonitorV2<";
+    assert!(exe.windows(setting.len()).any(|bytes| bytes == setting));
+}
