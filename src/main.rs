@@ -459,7 +459,9 @@ fn main() {
         hover: None,
         focus: None,
     };
-    app.show(true);
+    if !app.win.has_tray() || !std::env::args_os().any(|arg| arg == "--tray") {
+        app.show(true);
+    }
     unsafe {
         let hwnd = app.win.handle;
         let mut msg = MSG::default();

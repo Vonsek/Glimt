@@ -155,6 +155,9 @@ impl Window {
             }))
         }
     }
+    pub fn has_tray(&self) -> bool {
+        self.tray.uID != 0
+    }
     pub fn hide(&self) {
         unsafe {
             ShowWindow(
