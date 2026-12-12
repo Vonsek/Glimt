@@ -425,7 +425,7 @@ fn main() {
     println!("UI capture {clip:?}");
     assert!(!clip.sound && clip.duration > 1.8);
     check_bar(file, bar);
-    press(hwnd, 200, 163);
+    press(hwnd, 160, 163);
     until(|| file.with_extension("19MB.mp4").exists() || clip.h264);
     wait(450);
     snap("discord");

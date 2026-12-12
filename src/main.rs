@@ -46,6 +46,7 @@ enum Action {
     Stop,
     Original,
     Discord,
+    Av1,
     Gif,
     Copy,
     Reveal,
@@ -70,6 +71,7 @@ enum Phase {
 struct Review {
     original: PathBuf,
     discord: Option<PathBuf>,
+    av1: Option<PathBuf>,
     gif: Option<PathBuf>,
     selected: Action,
 }
@@ -77,6 +79,7 @@ impl Review {
     fn path(&self) -> &PathBuf {
         match self.selected {
             Action::Discord => self.discord.as_ref(),
+            Action::Av1 => self.av1.as_ref(),
             Action::Gif => self.gif.as_ref(),
             _ => None,
         }
@@ -223,6 +226,7 @@ impl App {
         };
         let preset = match action {
             Action::Discord if review.discord.is_none() => Preset::Discord,
+            Action::Av1 if review.av1.is_none() => Preset::Av1,
             Action::Gif if review.gif.is_none() => Preset::Gif,
             _ => {
                 review.selected = action;
@@ -235,6 +239,8 @@ impl App {
         let hwnd = self.win.handle as usize;
         self.phase = Phase::Busy(if preset == Preset::Gif {
             "Creating GIF…"
+        } else if preset == Preset::Av1 {
+            "Encoding AV1 to 19 MB…"
         } else {
             "Compressing to 19 MB…"
         });
@@ -295,6 +301,7 @@ impl App {
                 self.review = Some(Review {
                     original: path,
                     discord: None,
+                    av1: None,
                     gif: None,
                     selected: Action::Original,
                 });
@@ -308,6 +315,10 @@ impl App {
                             }
                             r.discord = Some(path);
                             r.selected = Action::Discord;
+                        }
+                        Preset::Av1 => {
+                            r.av1 = Some(path);
+                            r.selected = Action::Av1;
                         }
                         Preset::Gif => {
                             r.gif = Some(path);
@@ -365,7 +376,7 @@ impl App {
             Action::Mic => self.sound.mic = !self.sound.mic,
             Action::Start => self.start()?,
             Action::Stop => self.stop(),
-            Action::Discord | Action::Gif | Action::Original => self.select(action),
+            Action::Discord | Action::Av1 | Action::Gif | Action::Original => self.select(action),
             Action::Reveal | Action::Copy => {
                 let file = self
                     .review

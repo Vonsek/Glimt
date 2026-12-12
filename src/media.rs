@@ -89,6 +89,7 @@ pub fn probe(file: &Path) -> Outcome<Clip> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preset {
     Discord,
+    Av1,
     Gif,
 }
 
@@ -100,6 +101,7 @@ pub fn export(input: &Path, mode: Preset) -> Outcome<PathBuf> {
     let ext = match mode {
         Preset::Gif => "gif",
         Preset::Discord => "19MB.mp4",
+        Preset::Av1 => "AV1.19MB.mp4",
     };
     let dest = input.with_extension(ext);
     if dest.exists() {
@@ -114,7 +116,7 @@ pub fn export(input: &Path, mode: Preset) -> Outcome<PathBuf> {
     }
     let result = match mode {
         Preset::Gif => make_gif(input, &tmp),
-        Preset::Discord => compress(input, &tmp, &clip),
+        Preset::Discord | Preset::Av1 => compress(input, &tmp, &clip, mode == Preset::Av1),
     }
     .and_then(|_| fs::rename(&tmp, &dest).map_err(io));
     if result.is_err() && tmp.exists() {
@@ -131,24 +133,52 @@ fn make_gif(input: &Path, tmp: &Path) -> Outcome<()> {
     Ok(())
 }
 
-fn compress(input: &Path, tmp: &Path, source: &Clip) -> Outcome<()> {
+fn compress(input: &Path, tmp: &Path, source: &Clip, av1: bool) -> Outcome<()> {
     let mut gpu = true;
     for attempt in 0..3 {
         let b = budget(source.duration, source.sound, attempt)?;
-        let vf=format!("fps={},scale=w='min(iw,{})':h='min(ih,{})':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,setsar=1,format=yuv420p",b.fps,b.width,b.height);
+        let vf=format!("fps={},scale=w='min(iw,{})':h='min(ih,{})':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1,format=yuv420p",b.fps,b.width,b.height);
         let encode = |gpu: bool| -> Outcome<()> {
             let mut cmd = encoder()?;
             cmd.arg("-i").arg(input).args(["-map", "0:v:0", "-vf", &vf]);
             if gpu {
-                cmd.args(["-c:v", "h264_nvenc", "-preset", "p2", "-rc", "vbr"]);
+                cmd.args([
+                    "-c:v",
+                    if av1 { "av1_nvenc" } else { "h264_nvenc" },
+                    "-preset",
+                    "p6",
+                    "-tune",
+                    "hq",
+                    "-multipass",
+                    "fullres",
+                    "-rc",
+                    "vbr",
+                    "-rc-lookahead",
+                    "32",
+                    "-bf",
+                    "3",
+                    "-temporal-aq",
+                    "1",
+                ]);
+            } else if av1 {
+                cmd.args([
+                    "-c:v",
+                    "libaom-av1",
+                    "-cpu-used",
+                    "7",
+                    "-row-mt",
+                    "1",
+                    "-threads",
+                    "8",
+                ]);
             } else {
-                cmd.args(["-c:v", "libx264", "-preset", "veryfast"]);
+                cmd.args(["-c:v", "libx264", "-preset", "medium"]);
             }
             cmd.args([
                 "-b:v",
                 &b.video.to_string(),
                 "-maxrate",
-                &b.video.to_string(),
+                &(b.video * 2).to_string(),
                 "-bufsize",
                 &(b.video * 2).to_string(),
             ]);

@@ -50,6 +50,21 @@ fn export_real_media() {
         .arg(&small))
     .unwrap();
     assert_eq!(export(&small, Preset::Discord).unwrap(), small);
+    let av1 = export(&large, Preset::Av1).unwrap();
+    let codec = run(command("ffprobe.exe")
+        .unwrap()
+        .args([
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=codec_name",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(&av1))
+    .unwrap();
+    assert_eq!(codec, "av1");
+    assert!(fs::metadata(&av1).unwrap().len() <= LIMIT && probe(&av1).unwrap().sound);
     let gif = export(&small, Preset::Gif).unwrap();
     let frames = run(command("ffprobe.exe")
         .unwrap()

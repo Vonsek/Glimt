@@ -331,7 +331,11 @@ impl Canvas {
         self.text((20, 61, 380, 32), "Recording saved", 20, TEXT, 600, false);
         self.text(
             (20, 94, 388, 24),
-            "Choose a format to share. Your original stays saved.",
+            if r.selected == Action::Av1 {
+                "AV1 playback requires a compatible player."
+            } else {
+                "Discord uses H.264. AV1 is an alternative codec."
+            },
             14,
             SOFT,
             400,
@@ -340,23 +344,24 @@ impl Canvas {
         for (i, (a, title, sub)) in [
             (Action::Original, "Original", "Full size"),
             (Action::Discord, "Discord", "Up to 19 MB"),
+            (Action::Av1, "AV1", "Up to 19 MB"),
             (Action::Gif, "GIF", "No audio"),
         ]
         .iter()
         .enumerate()
         {
-            let x = 20 + i as i32 * 129;
+            let x = 20 + i as i32 * 97;
             let selected = r.selected == *a;
-            self.button(*a, (x, 135, 122, 72), if selected { TINT } else { PANEL });
+            self.button(*a, (x, 135, 89, 72), if selected { TINT } else { PANEL });
             self.text(
-                (x, 143, 122, 26),
+                (x, 143, 89, 26),
                 title,
                 16,
                 if selected { MINT } else { TEXT },
                 650,
                 true,
             );
-            self.text((x, 170, 122, 25), sub, 13, SOFT, 400, true);
+            self.text((x, 170, 89, 25), sub, 13, SOFT, 400, true);
         }
         let path = r.path();
         let size = path
