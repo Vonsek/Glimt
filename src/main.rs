@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod desktop;
 mod freeze;
+mod hotkey;
 mod markup;
 mod view;
 

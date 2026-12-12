@@ -19,7 +19,7 @@ use windows_sys::{
         Foundation::*,
         Graphics::Gdi::*,
         System::DataExchange::*,
-        UI::{HiDpi::*, WindowsAndMessaging::*},
+        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
 };
 
@@ -170,7 +170,25 @@ fn main() {
     let seq = unsafe { GetClipboardSequenceNumber() };
     let hot = Instant::now();
     unsafe {
-        PostMessageW(hwnd, WM_HOTKEY, 1, 0);
+        if std::env::args().nth(2).as_deref() == Some("--send-key") {
+            let keys = [
+                KEYEVENTF_EXTENDEDKEY,
+                KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP,
+            ]
+            .map(|flags| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VK_SNAPSHOT,
+                        dwFlags: flags,
+                        ..Default::default()
+                    },
+                },
+            });
+            assert_eq!(SendInput(2, keys.as_ptr(), size_of::<INPUT>() as i32), 2);
+        } else {
+            PostMessageW(hwnd, WM_HOTKEY, 1, 0);
+        }
     }
     until(|| !frozen().is_null() && unsafe { IsWindowVisible(frozen()) } != 0);
     let overlay = frozen();

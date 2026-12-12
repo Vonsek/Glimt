@@ -49,6 +49,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
 pub struct Window {
     pub handle: HWND,
     pub shortcut: &'static str,
+    key: Option<crate::hotkey::Shortcut>,
     tray: NOTIFYICONDATAW,
     gdip: usize,
 }
@@ -117,7 +118,8 @@ impl Window {
                 (&rounded as *const i32).cast(),
                 4,
             );
-            let shortcut = if RegisterHotKey(handle, 1, MOD_NOREPEAT, VK_SNAPSHOT as u32) != 0 {
+            let key = crate::hotkey::Shortcut::bind(handle as usize);
+            let shortcut = if key.is_some() {
                 "Print Screen"
             } else if RegisterHotKey(
                 handle,
@@ -147,6 +149,7 @@ impl Window {
             Ok(Some(Self {
                 handle,
                 shortcut,
+                key,
                 tray,
                 gdip,
             }))
@@ -342,7 +345,7 @@ impl Drop for Window {
     fn drop(&mut self) {
         unsafe {
             Shell_NotifyIconW(NIM_DELETE, &self.tray);
-            UnregisterHotKey(self.handle, 1);
+            drop(self.key.take());
             UnregisterHotKey(self.handle, 2);
             DestroyWindow(self.handle);
             gp::GdiplusShutdown(self.gdip);
