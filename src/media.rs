@@ -1,0 +1,179 @@
+use crate::plan::{budget, LIMIT};
+use std::{
+    fs,
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+pub type Outcome<T> = Result<T, String>;
+
+pub fn io(e: std::io::Error) -> String {
+    e.to_string()
+}
+
+pub fn command(name: &str) -> Outcome<Command> {
+    let beside = std::env::current_exe().map_err(io)?.with_file_name(name);
+    let path = if beside.is_file() {
+        beside
+    } else {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(name))
+            .find(|file| file.is_file())
+            .ok_or_else(|| {
+                format!("{name} saknas. Lägg FFmpeg och FFprobe bredvid Glimt eller i PATH.")
+            })?
+    };
+    let mut cmd = Command::new(path);
+    cmd.creation_flags(0x08000000).stdin(Stdio::null()).args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+    ]);
+    Ok(cmd)
+}
+
+pub fn encoder() -> Outcome<Command> {
+    let mut cmd = command("ffmpeg.exe")?;
+    cmd.arg("-y");
+    Ok(cmd)
+}
+
+pub fn run(cmd: &mut Command) -> Outcome<String> {
+    let out = cmd.output().map_err(io)?;
+    if !out.status.success() {
+        let detail: String = String::from_utf8_lossy(&out.stderr)
+            .chars()
+            .take(500)
+            .collect();
+        return Err(format!("Mediefel ({})\n{}", out.status, detail));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+#[derive(Debug)]
+pub struct Clip {
+    pub duration: f64,
+    pub sound: bool,
+}
+
+pub fn probe(file: &Path) -> Outcome<Clip> {
+    let out = run(command("ffprobe.exe")?
+        .args([
+            "-show_entries",
+            "format=duration:stream=codec_type",
+            "-of",
+            "default=nw=1:nk=1",
+        ])
+        .arg(file))?;
+    let duration = out
+        .lines()
+        .find_map(|s| s.parse::<f64>().ok())
+        .filter(|d| d.is_finite() && *d > 0.)
+        .ok_or("Kunde inte läsa videons längd.")?;
+    if !out.lines().any(|s| s == "video") {
+        return Err("Ingen videoström.".into());
+    }
+    Ok(Clip {
+        duration,
+        sound: out.lines().any(|s| s == "audio"),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preset {
+    Discord,
+    Gif,
+}
+
+pub fn export(input: &Path, mode: Preset) -> Outcome<PathBuf> {
+    let clip = probe(input)?;
+    if mode == Preset::Discord && fs::metadata(input).map_err(io)?.len() <= LIMIT {
+        return Ok(input.to_owned());
+    }
+    let ext = match mode {
+        Preset::Gif => "gif",
+        Preset::Discord => "19MB.mp4",
+    };
+    let dest = input.with_extension(ext);
+    if dest.exists() {
+        return Err(format!("Filen finns redan.\n{}", dest.display()));
+    }
+    let tmp = input.with_extension(format!("part.{ext}"));
+    if tmp.exists() {
+        return Err(format!("En export pågår eller avbröts.\n{}", tmp.display()));
+    }
+    let result = match mode {
+        Preset::Gif => make_gif(input, &tmp),
+        Preset::Discord => compress(input, &tmp, &clip),
+    }
+    .and_then(|_| fs::rename(&tmp, &dest).map_err(io));
+    if result.is_err() && tmp.exists() {
+        fs::remove_file(tmp).map_err(io)?;
+    }
+    result.map(|_| dest)
+}
+
+fn make_gif(input: &Path, tmp: &Path) -> Outcome<()> {
+    // Per-frame palettes keep memory bounded even for long recordings.
+    run(encoder()?.arg("-i").arg(input).args(["-an","-filter_complex",
+        "[0:v]fps=12,scale=w='min(iw,800)':h='min(ih,600)':force_original_aspect_ratio=decrease:flags=bicubic,split[a][b];[a]palettegen=stats_mode=single:max_colors=192[p];[b][p]paletteuse=new=1:dither=bayer:bayer_scale=3",
+        "-loop","0"]).arg(tmp))?;
+    Ok(())
+}
+
+fn compress(input: &Path, tmp: &Path, source: &Clip) -> Outcome<()> {
+    let mut gpu = true;
+    for attempt in 0..3 {
+        let b = budget(source.duration, source.sound, attempt)?;
+        let vf=format!("fps={},scale=w='min(iw,{})':h='min(ih,{})':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,setsar=1,format=yuv420p",b.fps,b.width,b.height);
+        let encode = |gpu: bool| -> Outcome<()> {
+            let mut cmd = encoder()?;
+            cmd.arg("-i").arg(input).args(["-map", "0:v:0", "-vf", &vf]);
+            if gpu {
+                cmd.args(["-c:v", "h264_nvenc", "-preset", "p2", "-rc", "vbr"]);
+            } else {
+                cmd.args(["-c:v", "libx264", "-preset", "veryfast"]);
+            }
+            cmd.args([
+                "-b:v",
+                &b.video.to_string(),
+                "-maxrate",
+                &b.video.to_string(),
+                "-bufsize",
+                &(b.video * 2).to_string(),
+            ]);
+            if b.audio > 0 {
+                cmd.args([
+                    "-map",
+                    "0:a:0",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    &b.audio.to_string(),
+                    "-ac",
+                    if b.audio < 64000 { "1" } else { "2" },
+                ]);
+            }
+            run(cmd.args(["-movflags", "+faststart"]).arg(tmp))?;
+            Ok(())
+        };
+        if let Err(first) = encode(gpu) {
+            if !gpu {
+                return Err(first);
+            }
+            gpu = false;
+            encode(false).map_err(|e| format!("{first}\n{e}"))?;
+        }
+        let bytes = fs::metadata(tmp).map_err(io)?.len();
+        if bytes <= LIMIT {
+            let out = probe(tmp)?;
+            if out.sound != source.sound || (source.duration - out.duration).abs() > 0.25 {
+                return Err("Exportens ljud eller längd avviker från originalet.".into());
+            }
+            return Ok(());
+        }
+    }
+    Err("Kunde inte nå 19 MB. Originalet finns kvar.".into())
+}
