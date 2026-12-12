@@ -213,17 +213,19 @@ fn grab(area: Area) -> Outcome<Bitmap> {
         let bitmap = Bitmap(CreateCompatibleBitmap(desktop, area.w, area.h));
         let old = SelectObject(buffer, bitmap.0);
         let success = !old.is_null()
-            && BitBlt(
-                buffer,
-                0,
-                0,
-                area.w,
-                area.h,
-                desktop,
-                area.x,
-                area.y,
-                SRCCOPY | CAPTUREBLT,
-            ) != 0;
+            && crate::hdr::paint(buffer, area, || {
+                BitBlt(
+                    buffer,
+                    0,
+                    0,
+                    area.w,
+                    area.h,
+                    desktop,
+                    area.x,
+                    area.y,
+                    SRCCOPY | CAPTUREBLT,
+                ) != 0
+            });
         SelectObject(buffer, old);
         DeleteDC(buffer);
         ReleaseDC(null_mut(), desktop);

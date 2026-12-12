@@ -27,6 +27,8 @@ Press **Print Screen**. Both displays freeze at their physical resolution. Drag 
 
 Use **Ctrl + V** to paste. The toolbar and selection border are excluded. The folder icon opens the destination picker. The main panel also supports direct PNG capture of an individual display, a window or a previously chosen region.
 
+On HDR monitors the desktop editor requests a floating-point frame and converts it to standard sRGB using the Windows SDR white level for each display. This preserves desktop tones up to reference white. Rotated or unavailable HDR outputs fall back to legacy capture. This conversion applies to desktop snapshots, not the separate FFmpeg window and video paths.
+
 ## Record
 
 1. Click **Record** in the frozen toolbar to return to live video. A selected area carries over. You can also use **Recording** in the main panel.
@@ -68,6 +70,7 @@ The tests use synthetic audio and video. Additional manual checks require an int
 
 ```powershell
 cargo run --example check_desktop
+cargo run --release --example check_color
 cargo run --example check_audio
 cargo run --example check_video
 cargo run --example check_video -- static
