@@ -14,8 +14,11 @@ pub fn io(e: std::io::Error) -> String {
 
 pub fn command(name: &str) -> Outcome<Command> {
     let beside = std::env::current_exe().map_err(io)?.with_file_name(name);
+    let runtime = beside.with_file_name("media").join(name);
     let path = if beside.is_file() {
         beside
+    } else if runtime.is_file() {
+        runtime
     } else {
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
             .filter(|dir| dir.is_absolute())
@@ -56,13 +59,14 @@ pub fn run(cmd: &mut Command) -> Outcome<String> {
 pub struct Clip {
     pub duration: f64,
     pub sound: bool,
+    pub h264: bool,
 }
 
 pub fn probe(file: &Path) -> Outcome<Clip> {
     let out = run(command("ffprobe.exe")?
         .args([
             "-show_entries",
-            "format=duration:stream=codec_type",
+            "format=duration:stream=codec_type,codec_name",
             "-of",
             "default=nw=1:nk=1",
         ])
@@ -78,6 +82,7 @@ pub fn probe(file: &Path) -> Outcome<Clip> {
     Ok(Clip {
         duration,
         sound: out.lines().any(|s| s == "audio"),
+        h264: out.lines().any(|s| s == "h264"),
     })
 }
 
@@ -89,7 +94,7 @@ pub enum Preset {
 
 pub fn export(input: &Path, mode: Preset) -> Outcome<PathBuf> {
     let clip = probe(input)?;
-    if mode == Preset::Discord && fs::metadata(input).map_err(io)?.len() <= LIMIT {
+    if mode == Preset::Discord && clip.h264 && fs::metadata(input).map_err(io)?.len() <= LIMIT {
         return Ok(input.to_owned());
     }
     let ext = match mode {

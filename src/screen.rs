@@ -281,7 +281,7 @@ pub fn snapshot(target: Target, path: &Path, clipboard: Option<usize>) -> Outcom
         DwmFlush();
     }
     let bitmap = if let Target::Window { handle, .. } = target {
-        run(encoder()?.args(["-filter_complex",&format!("gfxcapture=hwnd={handle}:capture_border=1:capture_cursor=0,hwdownload,format=bgra,format=rgb24"),"-frames:v","1","-update","1"]).arg(path))?;
+        run(encoder()?.args(["-filter_complex",&format!("gfxcapture=hwnd={handle}:dup_frames=0:capture_border=1:capture_cursor=0,hwdownload,format=bgra,format=rgb24"),"-frames:v","1","-update","1"]).arg(path))?;
         None
     } else {
         Some(grab(area)?)
