@@ -1,4 +1,4 @@
-//! Explicit local desktop acceptance check. No audio, no clipboard. Removes its captures.
+//! Local acceptance check. Optional --desktop-audio or --mic. Removes its captures.
 use glimt::{
     audio::Sound,
     media::{command, probe, run},
@@ -81,6 +81,10 @@ fn main() {
     if let Some(selected) = std::env::args().nth(1) {
         cases.retain(|(name, _)| *name == selected || (selected == "static" && *name == "window"));
     }
+    let sound = Sound {
+        desktop: std::env::args().any(|a| a == "--desktop-audio"),
+        mic: std::env::args().any(|a| a == "--mic"),
+    };
     for (name, target) in cases {
         if target == window {
             let png = path.with_extension("png");
@@ -95,7 +99,7 @@ fn main() {
                 thread::sleep(Duration::from_secs(3));
                 stop.store(true, Ordering::Release);
             });
-            record(target, Sound::default(), &path, &stop, || {})
+            record(target, sound, &path, &stop, || {})
         });
         println!("{name}: {result:?} {:?}", timer.elapsed());
         result.unwrap();
@@ -112,6 +116,7 @@ fn main() {
         .unwrap();
         fs::remove_file(&path).unwrap();
         println!("{info} {clip:?}");
+        assert_eq!(clip.sound, sound.mic || sound.desktop);
         let r = target.bounds().unwrap();
         assert!(info.contains(&format!("{},{}", r.w, r.h)));
         assert!(clip.duration > 1.8 && clip.duration < 3.6);

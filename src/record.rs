@@ -1,5 +1,5 @@
 use crate::{
-    audio::{clock, mix, Apartment, Sound, Track},
+    audio::{clock, inputs, mix, Apartment, Sound, Track},
     media::{command, encoder, io, probe, run, Outcome},
     screen::Target,
 };
@@ -225,19 +225,58 @@ pub fn record(
     }
     let elapsed = (end - epoch) as f64 / 10_000_000.;
     let trim = (elapsed - clip.duration).max(0.);
-    let mut cmd = encoder()?;
-    cmd.arg("-i")
-        .arg(&temp)
-        .args(["-map", "0:v:0", "-c:v", "copy"]);
-    mix(&mut cmd, &files.0, trim, clip.duration);
-    run(cmd.arg(output))
+    combine(&temp, &files.0, trim, clip.duration, output)
         .map_err(|e| format!("{e}\nVideo without audio saved to {}", temp.display()))?;
     fs::remove_file(temp).map_err(io)
+}
+
+fn combine(
+    temp: &Path,
+    tracks: &[PathBuf],
+    trim: f64,
+    duration: f64,
+    output: &Path,
+) -> Outcome<()> {
+    let mut cmd = encoder()?;
+    cmd.arg("-i").arg(temp);
+    inputs(&mut cmd, tracks, trim);
+    cmd.args(["-map", "0:v:0", "-c:v", "copy"]);
+    mix(&mut cmd, tracks.len(), duration);
+    run(cmd.arg(output)).map(drop)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn original_video_with_one_or_two_audio_inputs() {
+        let dir = PathBuf::from("target").join(format!("mux-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("video.mp4");
+        run(encoder()
+            .unwrap()
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=320x180:d=1",
+                "-c:v",
+                "libx264",
+            ])
+            .arg(&source))
+        .unwrap();
+        let paths = [dir.join("mic.pcm"), dir.join("system.pcm")];
+        for file in &paths {
+            fs::write(file, vec![0u8; 192_000]).unwrap();
+        }
+        for count in [1, 2] {
+            let file = dir.join(format!("with-{count}.mp4"));
+            combine(&source, &paths[..count], 0., 1., &file).unwrap();
+            let clip = probe(&file).unwrap();
+            assert!(clip.h264 && clip.sound && (clip.duration - 1.).abs() < 0.05);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn both_tones_survive_mix() {
         let dir = PathBuf::from("target").join(format!("mix-{}", std::process::id()));
@@ -264,7 +303,8 @@ mod tests {
         let file = dir.join("mix.m4a");
         let mut cmd = encoder().unwrap();
         cmd.args(["-f", "lavfi", "-i", "color=s=128x72:d=1"]);
-        mix(&mut cmd, &paths, 0., 1.);
+        inputs(&mut cmd, &paths, 0.);
+        mix(&mut cmd, paths.len(), 1.);
         run(cmd.arg(&file)).unwrap();
         let decoded = encoder()
             .unwrap()

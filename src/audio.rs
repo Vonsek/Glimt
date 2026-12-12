@@ -189,7 +189,7 @@ impl Track {
     }
 }
 
-pub(crate) fn mix(cmd: &mut Command, tracks: &[PathBuf], trim: f64, seconds: f64) {
+pub(crate) fn inputs(cmd: &mut Command, tracks: &[PathBuf], trim: f64) {
     for file in tracks {
         cmd.args([
             "-f",
@@ -204,7 +204,10 @@ pub(crate) fn mix(cmd: &mut Command, tracks: &[PathBuf], trim: f64, seconds: f64
         ])
         .arg(file);
     }
-    if tracks.len() == 2 {
+}
+
+pub(crate) fn mix(cmd: &mut Command, track_count: usize, seconds: f64) {
+    if track_count == 2 {
         cmd.args([
             "-filter_complex",
             "[1:a][2:a]amix=inputs=2:normalize=0,alimiter=limit=0.95:latency=1,apad[out]",
