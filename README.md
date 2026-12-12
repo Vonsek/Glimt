@@ -50,7 +50,7 @@ Recording tries NVIDIA hardware encoding first, including HEVC for frames wider 
 
 Minimize the panel or press Esc to keep Glimt in the system tray. Click the tray icon to reopen it. The panel's close button exits the app. Launch with `Glimt.exe --tray` to start minimized. Glimt leaves Windows startup settings alone.
 
-While running, Glimt handles plain Print Screen using a [Windows keyboard callback](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc). Other keys pass through. The callback stores no keystroke history. If the callback is unavailable, the panel shows the fallback shortcut or the tray option.
+While running, Glimt handles both **Print Screen** and **Win + Shift + S** using a [Windows keyboard callback](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc). Some keyboards send the second shortcut from their screenshot key. Both shortcuts open Glimt or stop an active recording. Other keys pass through. The callback stores no keystroke history. If the callback is unavailable, the panel shows the fallback shortcut or the tray option.
 
 ## Build and verify
 

@@ -1,6 +1,6 @@
 //! Windows may acknowledge RegisterHotKey(VK_SNAPSHOT) but still launch Snipping Tool.
-//! Keep the callback separate from capture and rendering. Only plain Print Screen
-//! is handled. No keystrokes are stored or sent to the UI.
+//! Keep the callback separate from capture and rendering. Handle Print Screen
+//! and keyboards that send Win + Shift + S. No keystrokes are stored or sent to the UI.
 use std::{
     cell::Cell,
     ptr::{null, null_mut},
@@ -15,25 +15,38 @@ use windows_sys::Win32::{
 
 thread_local! {
     static OWNER:Cell<HWND>=const {Cell::new(null_mut())};
-    static HELD:Cell<bool>=const {Cell::new(false)};
+    static HELD:Cell<u32>=const {Cell::new(0)};
 }
+fn matches_shortcut(vk: u32, win: bool, shift: bool, ctrl: bool, alt: bool) -> bool {
+    !ctrl
+        && !alt
+        && ((vk == VK_SNAPSHOT as u32 && !win && !shift) || (vk == VK_S as u32 && win && shift))
+}
+
 unsafe extern "system" fn print_screen(code: i32, message: usize, event: isize) -> isize {
-    if code == HC_ACTION as i32 && (*(event as *const KBDLLHOOKSTRUCT)).vkCode == VK_SNAPSHOT as u32
-    {
-        if matches!(message as u32, WM_KEYUP | WM_SYSKEYUP) {
-            if HELD.replace(false) {
+    if code == HC_ACTION as i32 {
+        let key = (*(event as *const KBDLLHOOKSTRUCT)).vkCode;
+        if key == VK_SNAPSHOT as u32 || key == VK_S as u32 {
+            if HELD.get() == key {
+                if matches!(message as u32, WM_KEYUP | WM_SYSKEYUP) {
+                    HELD.set(0);
+                }
                 return 1;
             }
-        } else if HELD.get() {
-            return 1;
-        } else if message as u32 == WM_KEYDOWN
-            && [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
-                .into_iter()
-                .all(|vk| GetAsyncKeyState(vk as i32) >= 0)
-            && PostMessageW(OWNER.get(), WM_HOTKEY, 1, 0) != 0
-        {
-            HELD.set(true);
-            return 1;
+            let down = |k: u16| GetAsyncKeyState(k as i32) < 0;
+            if message as u32 == WM_KEYDOWN
+                && matches_shortcut(
+                    key,
+                    down(VK_LWIN) || down(VK_RWIN),
+                    down(VK_SHIFT),
+                    down(VK_CONTROL),
+                    down(VK_MENU),
+                )
+                && PostMessageW(OWNER.get(), WM_HOTKEY, 1, 0) != 0
+            {
+                HELD.set(key);
+                return 1;
+            }
         }
     }
     CallNextHookEx(null_mut(), code, message, event)
@@ -82,6 +95,33 @@ impl Drop for Shortcut {
                 if worker.join().is_err() {
                     eprintln!("Print Screen worker failed.");
                 }
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn physical_snipping_key_and_plain_print_screen() {
+        assert!(matches_shortcut(VK_S.into(), true, true, false, false));
+        assert!(matches_shortcut(
+            VK_SNAPSHOT.into(),
+            false,
+            false,
+            false,
+            false
+        ));
+    }
+    #[test]
+    fn unrelated_chords_pass_through() {
+        for mask in 0..16 {
+            let args = (mask & 1 != 0, mask & 2 != 0, mask & 4 != 0, mask & 8 != 0);
+            for (key, expected) in [(VK_S, mask == 3), (VK_SNAPSHOT, mask == 0), (VK_A, false)] {
+                assert_eq!(
+                    matches_shortcut(key.into(), args.0, args.1, args.2, args.3),
+                    expected
+                );
             }
         }
     }
