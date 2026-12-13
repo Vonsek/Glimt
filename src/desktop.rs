@@ -6,6 +6,7 @@ use std::{
     os::windows::ffi::OsStrExt,
     path::Path,
     ptr::{null, null_mut},
+    sync::OnceLock,
 };
 use windows_sys::{
     core::w,
@@ -22,6 +23,11 @@ pub const REDRAW: u32 = WM_APP + 11;
 pub const CLOSE: u32 = WM_APP + 12;
 pub const WAKE: u32 = WM_APP + 13;
 pub const EVENT: u32 = WM_APP + 14;
+pub const RESTORE_TRAY: u32 = WM_APP + 15;
+pub const QUIT: u32 = WM_APP + 16;
+const OPEN_MENU: usize = 1;
+const QUIT_MENU: usize = 2;
+static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 pub const CLASS: *const u16 = w!("Glimt.Control.1");
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
@@ -34,6 +40,15 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
         WM_ERASEBKGND => return 1,
         WM_CLOSE => {
             PostMessageW(hwnd, CLOSE, 0, 0);
+        }
+        WM_COMMAND if lp == 0 && wp == OPEN_MENU => {
+            PostMessageW(hwnd, WAKE, 0, 0);
+        }
+        WM_COMMAND if lp == 0 && wp == QUIT_MENU => {
+            PostMessageW(hwnd, QUIT, 0, 0);
+        }
+        _ if msg != 0 && TASKBAR_CREATED.get() == Some(&msg) => {
+            PostMessageW(hwnd, RESTORE_TRAY, 0, 0);
         }
         WM_DPICHANGED => {
             let r = &*(lp as *const RECT);
@@ -142,6 +157,7 @@ impl Window {
             } else {
                 "System tray"
             };
+            TASKBAR_CREATED.get_or_init(|| RegisterWindowMessageW(w!("TaskbarCreated")));
             let mut tray = NOTIFYICONDATAW {
                 cbSize: size_of::<NOTIFYICONDATAW>() as u32,
                 hWnd: handle,
@@ -183,6 +199,45 @@ impl Window {
     }
     pub fn has_tray(&self) -> bool {
         self.tray.uID != 0
+    }
+    pub fn restore_tray(&mut self) {
+        unsafe {
+            self.tray.uID = 1;
+            if Shell_NotifyIconW(NIM_ADD, &self.tray) == 0
+                && Shell_NotifyIconW(NIM_MODIFY, &self.tray) == 0
+            {
+                self.tray.uID = 0;
+            }
+        }
+    }
+    pub fn tray_menu(&self) {
+        unsafe {
+            let menu = CreatePopupMenu();
+            if menu.is_null() {
+                self.alert("Could not open the tray menu.");
+                return;
+            }
+            let mut point = POINT::default();
+            if AppendMenuW(menu, MF_STRING, OPEN_MENU, w!("Open Glimt")) != 0
+                && AppendMenuW(menu, MF_STRING, QUIT_MENU, w!("Quit Glimt")) != 0
+                && GetCursorPos(&mut point) != 0
+            {
+                SetForegroundWindow(self.handle);
+                TrackPopupMenu(
+                    menu,
+                    TPM_RIGHTBUTTON,
+                    point.x,
+                    point.y,
+                    0,
+                    self.handle,
+                    null(),
+                );
+                PostMessageW(self.handle, WM_NULL, 0, 0);
+            } else {
+                self.alert("Could not open the tray menu.");
+            }
+            DestroyMenu(menu);
+        }
     }
     pub fn hide(&self) {
         unsafe {

@@ -5,7 +5,7 @@ mod hotkey;
 mod markup;
 mod view;
 
-use desktop::{Window, CLOSE, EVENT, REDRAW, WAKE};
+use desktop::{Window, CLOSE, EVENT, QUIT, REDRAW, RESTORE_TRAY, WAKE};
 use glimt::{
     audio::Sound,
     media::{self, Outcome, Preset},
@@ -34,6 +34,7 @@ use windows_sys::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     Hide,
+    Close,
     Exit,
     Photo,
     Video,
@@ -379,7 +380,8 @@ impl App {
         }
         match action {
             Action::Exit => return Ok(false),
-            Action::Hide => self.win.hide(),
+            Action::Close if !self.win.has_tray() => return Ok(false),
+            Action::Hide | Action::Close => self.win.hide(),
             Action::Photo | Action::Video | Action::New => {
                 self.review = None;
                 self.image = None;
@@ -516,7 +518,9 @@ fn main() {
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             let mut action = None;
             match msg.message {
-                CLOSE => action = Some(Action::Exit),
+                CLOSE => action = Some(Action::Close),
+                QUIT => action = Some(Action::Exit),
+                RESTORE_TRAY => app.win.restore_tray(),
                 WM_HOTKEY if msg.wParam == 3 => app.stop(),
                 WM_HOTKEY => app.hotkey(),
                 WAKE if msg.wParam == 1 => {
@@ -525,7 +529,11 @@ fn main() {
                     }
                 }
                 WAKE if msg.wParam == 2 && msg.lParam as u32 == WM_RBUTTONUP => {
-                    app.open_panel();
+                    if matches!(app.phase, Phase::Ready | Phase::Review) {
+                        app.win.tray_menu();
+                    } else {
+                        app.show(true);
+                    }
                 }
                 WAKE if msg.wParam == 0 || msg.lParam as u32 == WM_LBUTTONUP => {
                     if matches!(app.phase, Phase::Recording(..)) {

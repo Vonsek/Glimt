@@ -52,7 +52,7 @@ Recording tries NVIDIA hardware encoding first, including HEVC for frames wider 
 
 **Save to** accepts a drive or folder. By default screenshots use **Pictures\Glimt** and videos use **Videos\Glimt**. Choosing a custom folder applies to both. Glimt remembers it in `%LOCALAPPDATA%\Glimt\folder.txt`. Converted files sit beside their original.
 
-Minimize the panel or press Esc to keep Glimt in the system tray. Click the tray icon to reopen it. The panel's close button exits the app. Launch with `Glimt.exe --tray` to start minimized. Glimt leaves Windows startup settings alone.
+Close the panel with **X**, **Alt + F4** or **Esc** to keep Glimt in the system tray with its shortcuts active. Click the tray icon to reopen the panel. To stop Glimt and release its shortcuts, right-click the tray icon and choose **Quit Glimt** when idle. If Windows cannot create a tray icon, **X** exits and **Esc** minimizes instead. Launch with `Glimt.exe --tray` to start minimized. Glimt leaves Windows startup settings alone.
 
 While running, Glimt handles both **Print Screen** and **Win + Shift + S** using a [Windows keyboard callback](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc). Some keyboards send the second shortcut from their screenshot key. Both shortcuts open Glimt or stop an active recording. Other keys pass through. The callback stores no keystroke history. If the callback is unavailable, the panel shows the fallback shortcut or the tray option.
 
@@ -78,6 +78,7 @@ cargo run --example check_video
 cargo run --example check_video -- screen --fps=120
 cargo run --example check_video -- static
 cargo run --example check_video -- window --desktop-audio
+cargo run --example check_ui -- target/release/glimt.exe --resident-check
 cargo run --example check_ui -- target\release\glimt.exe --send-key
 ```
 

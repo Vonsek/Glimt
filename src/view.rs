@@ -238,7 +238,7 @@ impl Canvas {
         self.text((188, 19, 126, 26), shortcut, 13, SOFT, 600, true);
         for (x, a, glyph) in [
             (332, Action::Hide, "\u{e921}"),
-            (370, Action::Exit, "\u{e8bb}"),
+            (370, Action::Close, "\u{e8bb}"),
         ] {
             self.button(a, (x, 15, 34, 32), BG);
             self.icon((x, 15, 34, 32), glyph, 13, SOFT);

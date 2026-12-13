@@ -128,6 +128,73 @@ fn main() {
         GetWindowThreadProcessId(hwnd, &mut pid);
     }
     assert_eq!(pid, proc.id());
+    if std::env::args().nth(2).as_deref() == Some("--resident-check") {
+        wait(350);
+        for close_button in [true, false] {
+            if close_button {
+                press(hwnd, 387, 31);
+            } else {
+                unsafe {
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                }
+            }
+            until(|| unsafe { IsWindowVisible(hwnd) == 0 });
+            wait(200);
+            assert!(
+                proc.try_wait().unwrap().is_none() && find() == hwnd,
+                "Closing the panel removed Glimt's shortcut handler"
+            );
+            let keys = if close_button {
+                vec![VK_LWIN, VK_SHIFT, VK_S]
+            } else {
+                vec![VK_SNAPSHOT]
+            };
+            let inputs: Vec<_> = keys
+                .iter()
+                .map(|k| (*k, 0))
+                .chain(keys.iter().rev().map(|k| (*k, KEYEVENTF_KEYUP)))
+                .map(|(key, flags)| INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: key,
+                            dwFlags: flags
+                                | if key == VK_SHIFT || key == VK_S {
+                                    0
+                                } else {
+                                    KEYEVENTF_EXTENDEDKEY
+                                },
+                            ..Default::default()
+                        },
+                    },
+                })
+                .collect();
+            unsafe {
+                let count = u32::try_from(inputs.len()).unwrap();
+                assert_eq!(
+                    SendInput(count, inputs.as_ptr(), size_of::<INPUT>() as i32),
+                    count
+                );
+                let overlay = || FindWindowW(w!("Glimt.Control.1"), w!("Glimt Capture"));
+                until(|| IsWindowVisible(overlay()) != 0);
+                let mut owner = 0;
+                GetWindowThreadProcessId(overlay(), &mut owner);
+                assert_eq!(owner, pid);
+                PostMessageW(overlay(), WM_KEYDOWN, VK_ESCAPE as usize, 0);
+                until(|| overlay().is_null());
+                PostMessageW(hwnd, WM_COMMAND, 1, 0);
+                until(|| IsWindowVisible(hwnd) != 0);
+            }
+            println!("Panel close ({close_button}) retained capture for {keys:?}");
+        }
+        unsafe {
+            PostMessageW(hwnd, WM_COMMAND, 2, 0);
+        }
+        until(|| proc.try_wait().unwrap().is_some());
+        assert_eq!(files(), before);
+        fs::remove_dir_all(sandbox).unwrap();
+        return;
+    }
     let snap = |name: &str| {
         wait(250);
         snapshot(
@@ -160,7 +227,7 @@ fn main() {
         }
         snap("fps");
         unsafe {
-            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            PostMessageW(hwnd, WM_COMMAND, 2, 0);
         }
         assert!(proc.wait().unwrap().success());
         fs::remove_dir_all(sandbox).unwrap();
@@ -228,7 +295,7 @@ fn main() {
         )
         .unwrap();
         unsafe {
-            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            PostMessageW(hwnd, WM_COMMAND, 2, 0);
         }
         assert!(proc.wait().unwrap().success());
         fs::remove_dir_all(sandbox).unwrap();
@@ -527,7 +594,7 @@ fn main() {
     until(|| file.with_extension("gif").exists());
     snap("gif");
     unsafe {
-        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        PostMessageW(hwnd, WM_COMMAND, 2, 0);
     }
     until(|| proc.try_wait().unwrap().is_some());
     for path in [
