@@ -1,4 +1,4 @@
-//! Read linear scRGB before the legacy desktop capture path clips HDR highlights.
+//! Use desktop duplication for games on both SDR and HDR displays.
 use crate::screen::Area;
 use std::ptr::null_mut;
 use windows::{
@@ -103,24 +103,61 @@ unsafe fn device(
     ))
 }
 
+fn blank(pixels: &[u32]) -> bool {
+    pixels.iter().all(|px| px & 0x00ff_ffff == 0)
+}
+
 struct Capture {
-    output: IDXGIOutputDuplication,
+    output: IDXGIOutput6,
     dev: ID3D11Device,
     ctx: ID3D11DeviceContext,
     x: i32,
     y: i32,
     white: u32,
+    bounds: Area,
 }
 impl Capture {
     unsafe fn draw(&self, dst: HDC) -> windows::core::Result<()> {
+        let formats = [DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM];
+        let output = self.output.DuplicateOutput1(
+            &self.dev,
+            0,
+            if self.white == 0 {
+                &formats[1..]
+            } else {
+                &formats
+            },
+        )?;
+        // Fullscreen transitions can initially return only a cursor update or a black frame.
+        for attempt in 0..3 {
+            if self.draw_frame(&output, dst, attempt)? {
+                return Ok(());
+            }
+        }
+        Err(windows::core::Error::empty())
+    }
+    unsafe fn draw_frame(
+        &self,
+        output: &IDXGIOutputDuplication,
+        dst: HDC,
+        attempt: u32,
+    ) -> windows::core::Result<bool> {
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource = None;
-        self.output
-            .AcquireNextFrame(300, &mut info, &mut resource)?;
+        output.AcquireNextFrame(
+            if attempt == 0 { 300 } else { 60 },
+            &mut info,
+            &mut resource,
+        )?;
+        if info.LastPresentTime == 0 && attempt < 2 {
+            output.ReleaseFrame()?;
+            return Ok(false);
+        }
         let frame: ID3D11Texture2D = resource.ok_or_else(windows::core::Error::empty)?.cast()?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         frame.GetDesc(&mut desc);
-        if desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT {
+        let hdr = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+        if !hdr && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
             return Err(windows::core::Error::empty());
         }
         desc.Usage = D3D11_USAGE_STAGING;
@@ -131,16 +168,25 @@ impl Capture {
         self.dev.CreateTexture2D(&desc, None, Some(&mut staging))?;
         let staging = staging.ok_or_else(windows::core::Error::empty)?;
         self.ctx.CopyResource(&staging, &frame);
-        self.output.ReleaseFrame()?;
-        let lut: Vec<u8> = (0..=u16::MAX)
-            .map(|h| to_byte(h, self.white as f32 / 1000.))
-            .collect();
+        output.ReleaseFrame()?;
+        let lut: Vec<u8> = if hdr {
+            (0..=u16::MAX)
+                .map(|h| to_byte(h, self.white as f32 / 1000.))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         self.ctx
             .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
         let (w, h) = (desc.Width as usize, desc.Height as usize);
         let mut pixels = vec![0u32; w * h];
         for (i, dest) in pixels.chunks_exact_mut(w).enumerate() {
+            if !hdr {
+                let src = mapped.pData.add(i * mapped.RowPitch as usize).cast::<u32>();
+                dest.copy_from_slice(std::slice::from_raw_parts(src, w));
+                continue;
+            }
             let src = std::slice::from_raw_parts(
                 mapped
                     .pData
@@ -153,6 +199,9 @@ impl Capture {
             }
         }
         self.ctx.Unmap(&staging, 0);
+        if blank(&pixels) && !info.ProtectedContentMaskedOut.as_bool() {
+            return Ok(false);
+        }
         let bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -181,17 +230,14 @@ impl Capture {
         {
             return Err(windows::core::Error::from_thread());
         }
-        Ok(())
+        Ok(true)
     }
 }
 
-pub(crate) unsafe fn paint(dst: HDC, area: Area, legacy: impl Fn() -> bool) -> bool {
+pub(crate) unsafe fn paint(dst: HDC, area: Area, legacy: impl Fn(Area) -> bool) -> bool {
     let config = displays();
-    if config.is_empty() {
-        return legacy();
-    }
     let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
-        return legacy();
+        return legacy(area);
     };
     let mut jobs = vec![];
     for a in 0.. {
@@ -209,12 +255,16 @@ pub(crate) unsafe fn paint(dst: HDC, area: Area, legacy: impl Fn() -> bool) -> b
             let Ok(d) = out.GetDesc1() else {
                 continue;
             };
-            let Some(&(_, white)) = config.iter().find(|(name, _)| name == &d.DeviceName) else {
-                continue;
+            let white = if d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 {
+                config
+                    .iter()
+                    .find(|(name, _)| name == &d.DeviceName)
+                    .map_or(1000, |p| p.1)
+            } else {
+                0
             };
             let r = d.DesktopCoordinates;
-            if d.ColorSpace != DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
-                || d.Rotation != DXGI_MODE_ROTATION_IDENTITY
+            if d.Rotation != DXGI_MODE_ROTATION_IDENTITY
                 || r.right <= area.x
                 || r.bottom <= area.y
                 || r.left >= area.x + area.w
@@ -228,33 +278,31 @@ pub(crate) unsafe fn paint(dst: HDC, area: Area, legacy: impl Fn() -> bool) -> b
             let Some((dev, ctx)) = &pair else {
                 break;
             };
-            if let Ok(output) = out.DuplicateOutput1(
-                dev,
-                0,
-                &[DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM],
-            ) {
-                jobs.push(Capture {
-                    output,
-                    dev: dev.clone(),
-                    ctx: ctx.clone(),
-                    x: r.left - area.x,
-                    y: r.top - area.y,
-                    white,
-                });
-            }
+            jobs.push(Capture {
+                output: out,
+                dev: dev.clone(),
+                ctx: ctx.clone(),
+                x: r.left - area.x,
+                y: r.top - area.y,
+                white,
+                bounds: Area::from_points(
+                    (r.left.max(area.x), r.top.max(area.y)),
+                    (r.right.min(area.x + area.w), r.bottom.min(area.y + area.h)),
+                ),
+            });
         }
     }
-    let all_hdr = !jobs.is_empty() && jobs.len() == crate::screen::monitors().len();
-    if all_hdr {
+    let all = !jobs.is_empty() && jobs.len() == crate::screen::monitors().len();
+    if all {
         PatBlt(dst, 0, 0, area.w, area.h, BLACKNESS);
-    } else if !legacy() {
+    } else if !legacy(area) {
         return false;
     }
     for job in jobs {
         if let Err(e) = job.draw(dst) {
             eprintln!("Using legacy desktop capture for this display: {e}");
-            if all_hdr {
-                return legacy();
+            if all && !legacy(job.bounds) {
+                return false;
             }
         }
     }
@@ -263,6 +311,11 @@ pub(crate) unsafe fn paint(dst: HDC, area: Area, legacy: impl Fn() -> bool) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retry_black_game_frame_but_accept_dark_detail() {
+        assert!(blank(&[0xff000000, 0x00000000]));
+        assert!(!blank(&[0xff000000, 0xff000005]));
+    }
     #[test]
     fn hdr_reference_white_and_midtones() {
         assert_eq!(to_byte(0x3c00, 1.), 255);
