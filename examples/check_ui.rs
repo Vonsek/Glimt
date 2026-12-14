@@ -225,6 +225,21 @@ fn main() {
                 ReleaseDC(hwnd, dc);
             }
         }
+        for (index, x) in [224, 132, 316, 224].into_iter().enumerate() {
+            if index > 0 {
+                press(hwnd, x + 42, 350);
+            }
+            unsafe {
+                let dc = GetDC(hwnd);
+                let dpi = GetDpiForWindow(hwnd) as i32;
+                for left in [132, 224, 316] {
+                    let color = GetPixel(dc, (left + 12) * dpi / 96, 340 * dpi / 96);
+                    assert_ne!(color, CLR_INVALID);
+                    assert_eq!((color >> 8) & 255 > 200, left == x);
+                }
+                ReleaseDC(hwnd, dc);
+            }
+        }
         snap("fps");
         unsafe {
             PostMessageW(hwnd, WM_COMMAND, 2, 0);
@@ -239,7 +254,7 @@ fn main() {
         snap("source");
         let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
         let display = Target::Monitor(monitor as usize).bounds().unwrap();
-        press(hwnd, 210, 410);
+        press(hwnd, 210, 490);
         wait(2300);
         let bar = rect(hwnd);
         let dpi = unsafe { GetDpiForWindow(hwnd) } as i32;
@@ -559,7 +574,7 @@ fn main() {
     snap("record");
     press(hwnd, 105, 240);
     press(hwnd, 312, 240);
-    press(hwnd, 211, 411);
+    press(hwnd, 211, 491);
     let bar = rect(hwnd);
     assert!(bar.bottom - bar.top < 180);
     let mut affinity = 0;

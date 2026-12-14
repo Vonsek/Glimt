@@ -10,6 +10,7 @@ use glimt::{
     audio::Sound,
     media::{self, Outcome, Preset},
     plan::SizeLimit,
+    quality::Quality,
     record::{record, FrameRate},
     screen::{current_display, new_path, snapshot, wide, Area, Target},
 };
@@ -44,6 +45,7 @@ enum Action {
     Mic,
     System,
     Rate(FrameRate),
+    Quality(Quality),
     Limit(SizeLimit),
     Start,
     Stop,
@@ -98,6 +100,7 @@ struct App {
     source: (Target, String),
     sound: Sound,
     rate: FrameRate,
+    quality: Quality,
     review: Option<Review>,
     image: Option<PathBuf>,
     folder: Option<PathBuf>,
@@ -128,7 +131,7 @@ impl App {
             Phase::Recording(..) => (336, 54),
             Phase::Review => (420, 400),
             Phase::Busy(_) => (420, 176),
-            Phase::Ready if self.video => (420, 480),
+            Phase::Ready if self.video => (420, 560),
             Phase::Ready => (420, 358),
         }
     }
@@ -213,6 +216,7 @@ impl App {
         if self.video {
             let sound = self.sound;
             let rate = self.rate;
+            let quality = self.quality;
             let stop = Arc::new(AtomicBool::new(false));
             self.win.enable_stop(true);
             self.phase = Phase::Recording(stop.clone(), None);
@@ -221,7 +225,7 @@ impl App {
                 SetTimer(self.win.handle, 1, 500, None);
             }
             thread::spawn(move || {
-                let result = record(source, sound, rate, &file, &stop, || {
+                let result = record(source, sound, rate, quality, &file, &stop, || {
                     notify(hwnd, &tx, Event::Started)
                 });
                 notify(hwnd, &tx, Event::Recorded(result.map(|_| file)));
@@ -408,6 +412,7 @@ impl App {
                 self.show(false);
             }
             Action::Rate(rate) => self.rate = rate,
+            Action::Quality(q) => self.quality = q,
             Action::Limit(limit) => {
                 if let Some(r) = &mut self.review {
                     if r.limit != limit {
@@ -514,6 +519,7 @@ fn main() {
         source: all_displays(),
         sound: Sound::default(),
         rate: FrameRate::default(),
+        quality: Quality::default(),
         review: None,
         image: None,
         folder,

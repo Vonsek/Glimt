@@ -2,6 +2,7 @@
 use glimt::{
     audio::Sound,
     media::{command, probe, run},
+    quality::Quality,
     record::{record, FrameRate},
     screen::{monitors, snapshot, Area, Target},
 };
@@ -142,6 +143,13 @@ fn main() {
             })
         })
         .unwrap_or_default();
+    let quality = if std::env::args().any(|a| a == "--light") {
+        Quality::Light
+    } else if std::env::args().any(|a| a == "--high") {
+        Quality::High
+    } else {
+        Quality::default()
+    };
     for (name, target) in cases {
         if target == window {
             let png = path.with_extension("png");
@@ -156,7 +164,7 @@ fn main() {
                 thread::sleep(Duration::from_secs(3));
                 stop.store(true, Ordering::Release);
             });
-            record(target, sound, rate, &path, &stop, || {})
+            record(target, sound, rate, quality, &path, &stop, || {})
         });
         println!("{name}: {result:?} {:?}", timer.elapsed());
         result.unwrap();
@@ -172,17 +180,18 @@ fn main() {
             .arg(&path))
         .unwrap();
         let area = target.bounds().unwrap();
+        let (w, h) = quality.dimensions(area);
+        let x = (60 - area.x) * w / area.w;
+        let y = (60 - area.y) * h / area.h;
+        let patch_w = 192 * w / area.w;
+        let patch_h = 32 * h / area.h;
         let pixels = command("ffmpeg.exe")
             .unwrap()
             .arg("-i")
             .arg(&path)
             .args([
                 "-vf",
-                &format!(
-                    "crop=192:32:{}:{},scale=12:1:flags=area,format=gray",
-                    60 - area.x,
-                    60 - area.y
-                ),
+                &format!("crop={patch_w}:{patch_h}:{x}:{y},scale=12:1:flags=area,format=gray"),
                 "-fps_mode",
                 "passthrough",
                 "-f",
@@ -191,6 +200,7 @@ fn main() {
             ])
             .output()
             .unwrap();
+        println!("{quality:?} {} bytes", fs::metadata(&path).unwrap().len());
         fs::remove_file(&path).unwrap();
         assert!(
             pixels.status.success(),
@@ -214,8 +224,7 @@ fn main() {
         println!("{info} {clip:?}");
         assert!(info.contains(&format!(",{}/1", rate.fps())));
         assert_eq!(clip.sound, sound.mic || sound.desktop);
-        let r = target.bounds().unwrap();
-        assert!(info.contains(&format!("{},{}", r.w, r.h)));
+        assert!(info.contains(&format!("{w},{h}")));
         assert!(clip.duration > 1.8 && clip.duration < 3.6);
         if name == "large-region" && rate == FrameRate::Fps60 {
             assert!(

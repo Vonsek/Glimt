@@ -35,19 +35,20 @@ Desktop screenshots use DXGI on SDR and HDR displays. Glimt retries blank or cur
 2. Without a crop, recording defaults to the display under the pointer when you press Print Screen or enter Recording. The mint rectangle marks the selected screen. Glimt numbers screens by position. Open **Record from** to select all displays, a single display, an area or a visible window. Restore minimized windows before selecting them.
 3. Toggle **Microphone** and **System audio** independently. Both start off. The inputs use the Windows default devices. System audio captures the playback device even for a single-window recording.
 4. Choose **30 FPS**, **60 FPS** (default) or **120 FPS**. The choice lasts until you quit Glimt. Actual frame delivery depends on the display refresh rate, capture area and encoder. The file may contain repeated frames, especially across multiple 4K displays.
-5. Click **Start recording**. Press **Ctrl + Shift + F10** from your game to stop without clicking. Glimt registers this shortcut only during recording. If another app owns it, use **Print Screen** or the shortcut on the stop bar.
-6. Select a size limit of **19** (default), **50**, **100**, **200** or **500 MB**, then click **H.264** or **AV1**. Changing the limit returns the selection to Original. Each combination has its own output file unless the original already fits.
+5. Choose **Light** for gameplay up to 1080p, **Balanced** (default) for full resolution with a bitrate limit, or **High** for maximum detail and larger files. This setting affects the original. It lasts until you quit Glimt.
+6. Click **Start recording**. Press **Ctrl + Shift + F10** from your game to stop without clicking. Glimt registers this shortcut only during recording. If another app owns it, use **Print Screen** or the shortcut on the stop bar.
+7. Select a size limit of **19** (default), **50**, **100**, **200** or **500 MB**, then click **H.264** or **AV1**. Changing the limit returns the selection to Original. Each combination has its own output file unless the original already fits.
 
 | Format | Result |
 | --- | --- |
-| Original | MP4 saved automatically at source resolution and the selected target frame rate. No file size cap. |
+| Original | MP4 saved automatically at the selected recording quality and frame rate. No fixed file size cap. |
 | H.264 | MP4 up to the selected limit. Choose 19 MB for the original Discord preset. An H.264 original within budget is reused. |
 | AV1 | MP4 up to the selected limit. Requires a compatible player. Software encoding can take longer. |
 | GIF | Silent looping animation at 12 fps, up to 800 × 600. No 19 MB limit. |
 
 Choose a format, then **Copy file** or **Show file**. Exports keep the original. Both size-limited presets adapt bitrate, dimensions and frame rate to the duration and check the final byte count. A larger limit or a shorter clip gives each second more detail. Actual upload limits depend on the receiving account or server. Glimt does not upload recordings.
 
-Single-display crops can stay on the GPU. Regions spanning several displays still use desktop capture. NVIDIA originals use constant quantization at QP 16 and can be large, especially during fast motion. Check available disk space before long recordings.
+Single-display crops can stay on the GPU. Regions spanning several displays still use desktop capture. For a 4K source at 60 FPS, Balanced targets 20 Mbps at 4K and Light targets 8 Mbps at 1080p. Both allow short bitrate peaks up to 1.5 times the target. File size varies with motion, duration and audio. High keeps the previous QP 16 NVIDIA settings and can use substantially more disk space.
 
 Recording tries NVIDIA hardware encoding first, including HEVC for frames wider or taller than 4096 pixels. A software H.264 fallback is available on startup failure. Some odd dimensions require a one-pixel adjustment. Protected windows may appear black. Capturing multiple 4K displays, long GIFs or software encoding can be resource intensive. Audio capture writes temporary PCM tracks to the destination during recording, then mixes them to AAC. Allow enough disk space for the original and the temporary files.
 

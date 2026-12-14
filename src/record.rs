@@ -1,6 +1,7 @@
 use crate::{
     audio::{clock, inputs, mix, Apartment, Sound, Track},
     media::{command, encoder, io, probe, run, Outcome},
+    quality::Quality,
     screen::{monitors, Area, Target},
 };
 use std::{
@@ -40,9 +41,10 @@ fn crop_source(area: Area, id: usize, screen: Area) -> Option<String> {
     ))
 }
 
-fn capture(target: Target, gpu: bool, rate: FrameRate) -> Outcome<Command> {
+fn capture(target: Target, gpu: bool, rate: FrameRate, quality: Quality) -> Outcome<Command> {
     let fps = rate.fps().to_string();
     let rect = target.bounds()?;
+    let (width, height) = quality.dimensions(rect);
     let mut cmd = encoder()?;
     cmd.stdin(Stdio::piped()).stdout(Stdio::null());
     let graphics = match target {
@@ -62,9 +64,19 @@ fn capture(target: Target, gpu: bool, rate: FrameRate) -> Outcome<Command> {
         } else {
             ",hwdownload,format=bgra,format=yuv420p"
         };
-        let filter=format!("gfxcapture={src}:dup_frames=1:max_framerate={fps}:width=-2:height=-2:resize_mode=scale_aspect{conversion}");
+        let (w, h) = if quality == Quality::Light {
+            (width, height)
+        } else {
+            (-2, -2)
+        };
+        let filter=format!("gfxcapture={src}:dup_frames=1:max_framerate={fps}:width={w}:height={h}:resize_mode=scale_aspect{conversion}");
         cmd.args(["-filter_complex", &filter]);
     } else {
+        let filter = if quality == Quality::Light {
+            format!("scale={width}:{height}:flags=fast_bilinear,setsar=1,format=yuv420p")
+        } else {
+            "pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p".into()
+        };
         cmd.args([
             "-f",
             "gdigrab",
@@ -81,25 +93,60 @@ fn capture(target: Target, gpu: bool, rate: FrameRate) -> Outcome<Command> {
             "-i",
             "desktop",
             "-vf",
-            "pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p",
+            &filter,
         ]);
     }
     cmd.args(["-r", &fps, "-fps_mode", "cfr"]);
     if gpu {
-        let codec = if rect.w > 4096 || rect.h > 4096 {
+        let codec = if width > 4096 || height > 4096 {
             "hevc_nvenc"
         } else {
             "h264_nvenc"
         };
-        cmd.args([
-            "-c:v", codec, "-preset", "p4", "-tune", "hq", "-rc", "constqp", "-qp", "16", "-bf",
-            "0",
-        ]);
+        cmd.args(["-c:v", codec, "-bf", "0"]);
+        if quality == Quality::High {
+            cmd.args([
+                "-preset", "p4", "-tune", "hq", "-rc", "constqp", "-qp", "16",
+            ]);
+        } else {
+            let (preset, cq) = if quality == Quality::Light {
+                ("p1", "23")
+            } else {
+                ("p2", "22")
+            };
+            cmd.args([
+                "-preset",
+                preset,
+                "-tune",
+                "ll",
+                "-rc",
+                "vbr",
+                "-cq",
+                cq,
+                "-rc-lookahead",
+                "0",
+                "-multipass",
+                "disabled",
+            ]);
+        }
         if codec == "hevc_nvenc" {
             cmd.args(["-tag:v", "hvc1"]);
         }
     } else {
-        cmd.args(["-c:v", "libx264", "-preset", "ultrafast", "-crf", "16"]);
+        cmd.args(["-c:v", "libx264", "-preset", "ultrafast"]);
+        if quality == Quality::High {
+            cmd.args(["-crf", "16"]);
+        }
+    }
+    if let Some(bps) = quality.bitrate(rect, rate) {
+        cmd.args([
+            "-b:v",
+            &bps.to_string(),
+            "-maxrate",
+            &(bps * 3 / 2).to_string(),
+            "-bufsize",
+            &(bps * 2).to_string(),
+        ]);
     }
     cmd.args([
         "-an",
@@ -116,9 +163,15 @@ struct Session {
     log: PathBuf,
 }
 impl Session {
-    fn start(target: Target, path: &Path, gpu: bool, rate: FrameRate) -> Outcome<Self> {
+    fn start(
+        target: Target,
+        path: &Path,
+        gpu: bool,
+        rate: FrameRate,
+        quality: Quality,
+    ) -> Outcome<Self> {
         let log = path.with_extension("log");
-        let child = capture(target, gpu, rate)?
+        let child = capture(target, gpu, rate, quality)?
             .arg(path)
             .stderr(File::create(&log).map_err(io)?)
             .spawn()
@@ -191,6 +244,7 @@ pub fn record(
     target: Target,
     sound: Sound,
     rate: FrameRate,
+    quality: Quality,
     output: &Path,
     stop: &AtomicBool,
     started: impl FnOnce(),
@@ -214,7 +268,7 @@ pub fn record(
             files.0.push(path);
         }
     }
-    let mut process = Session::start(target, &temp, true, rate)?;
+    let mut process = Session::start(target, &temp, true, rate, quality)?;
     let mut gpu = true;
     let mut notify = Some(started);
     let mut launch = Instant::now();
@@ -229,7 +283,7 @@ pub fn record(
                 && !stop.load(Ordering::Acquire)
             {
                 drop(process);
-                process = Session::start(target, &temp, false, rate)?;
+                process = Session::start(target, &temp, false, rate, quality)?;
                 gpu = false;
                 launch = Instant::now();
                 continue;
@@ -284,8 +338,32 @@ fn combine(
 mod tests {
     use super::*;
     #[test]
+    fn default_4k_capture_limits_writes_and_encoder_work() {
+        let target = Target::Region(Area {
+            x: 0,
+            y: 0,
+            w: 3840,
+            h: 2160,
+        });
+        let cmd = capture(target, true, FrameRate::Fps60, Quality::default()).unwrap();
+        let args: Vec<_> = cmd.get_args().collect();
+        for (flag, value) in [
+            ("-rc", "vbr"),
+            ("-b:v", "20000000"),
+            ("-maxrate", "30000000"),
+            ("-preset", "p2"),
+            ("-multipass", "disabled"),
+            ("-rc-lookahead", "0"),
+        ] {
+            assert_eq!(
+                args[args.iter().position(|v| *v == flag).unwrap() + 1],
+                value
+            );
+        }
+    }
+    #[test]
     fn original_uses_high_quality_capture() {
-        let cmd = capture(Target::Desktop, true, FrameRate::Fps60).unwrap();
+        let cmd = capture(Target::Desktop, true, FrameRate::Fps60, Quality::High).unwrap();
         let args: Vec<_> = cmd.get_args().collect();
         for (flag, value) in [
             ("-rc", "constqp"),
@@ -331,6 +409,7 @@ mod tests {
                 }),
                 gpu,
                 FrameRate::default(),
+                Quality::default(),
             )
             .unwrap();
             let args: Vec<_> = cmd.get_args().collect();

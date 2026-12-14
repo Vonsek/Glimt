@@ -357,8 +357,32 @@ impl Canvas {
                     true,
                 );
             }
+            use glimt::quality::Quality;
+            self.text((22, 330, 106, 40), "Quality", 15, TEXT, 500, false);
+            for (x, q, title) in [
+                (132, Quality::Light, "Light"),
+                (224, Quality::Balanced, "Balanced"),
+                (316, Quality::High, "High"),
+            ] {
+                let b = (x, 330, 84, 40);
+                let active = q == app.quality;
+                self.button(Action::Quality(q), b, if active { MINT } else { PANEL });
+                self.text(b, title, 14, if active { INK } else { SOFT }, 600, true);
+            }
+            self.text(
+                (20, 374, 380, 26),
+                match app.quality {
+                    Quality::Light => "Up to 1080p  ·  Lower load and smaller files",
+                    Quality::Balanced => "Full resolution  ·  Limited bitrate",
+                    Quality::High => "Full resolution  ·  Highest detail, large files",
+                },
+                13,
+                SOFT,
+                400,
+                true,
+            );
         }
-        let mut y = if video { 330 } else { 216 };
+        let mut y = if video { 410 } else { 216 };
         self.button(Action::Folder, (20, y, 380, 42), PANEL);
         self.icon((28, y, 36, 42), "\u{e8b7}", 17, SOFT);
         self.text((70, y, 64, 42), "Save to", 14, SOFT, 600, false);
@@ -373,7 +397,7 @@ impl Canvas {
             });
         self.text((135, y, 216, 42), &folder, 14, TEXT, 400, false);
         self.icon((354, y, 40, 42), "\u{e70d}", 13, SOFT);
-        y = if video { 388 } else { 266 };
+        y = if video { 468 } else { 266 };
         self.button(Action::Start, (20, y, 380, 48), MINT);
         if video {
             self.fill((137, y + 17, 14, 14), 7, INK);
