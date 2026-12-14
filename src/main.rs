@@ -8,14 +8,16 @@ mod view;
 use desktop::{Window, CLOSE, EVENT, QUIT, REDRAW, RESTORE_TRAY, WAKE};
 use glimt::{
     audio::Sound,
+    encode::{self, Codec, Encoder},
     media::{self, Outcome, Preset},
     plan::SizeLimit,
     quality::Quality,
-    record::{record, FrameRate},
+    record::{record, FrameRate, Plan},
     screen::{current_display, new_path, snapshot, wide, Area, Target},
+    storage::Settings,
 };
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     ptr::null_mut,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -29,9 +31,14 @@ use windows_sys::{
     core::w,
     Win32::{
         Foundation::*,
-        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{Input::KeyboardAndMouse::*, Shell::ShellExecuteW, WindowsAndMessaging::*},
     },
 };
+
+const BAR_TIMER: usize = 1;
+const SHOW_TIMER: usize = 2;
+const SPIN_TIMER: usize = 3;
+const WM_MOUSELEAVE: u32 = 0x02a3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
@@ -46,23 +53,27 @@ enum Action {
     System,
     Rate(FrameRate),
     Quality(Quality),
+    Codec(Codec),
     Limit(SizeLimit),
     Start,
     Stop,
+    Discard,
     Original,
-    Discord,
-    Av1,
+    Share,
     Gif,
     Copy,
     Reveal,
+    Play,
     New,
 }
 
 enum Event {
     Started,
+    Encoders(Vec<Encoder>),
     Snip(Outcome<(PathBuf, bool)>),
     Captured(Outcome<(PathBuf, bool)>),
-    Recorded(Outcome<PathBuf>),
+    Recorded(Outcome<(PathBuf, Encoder)>),
+    Discarded,
     Exported(Preset, Outcome<PathBuf>),
 }
 
@@ -75,21 +86,48 @@ enum Phase {
 
 struct Review {
     original: PathBuf,
+    summary: String,
     limit: SizeLimit,
-    discord: std::collections::HashMap<SizeLimit, PathBuf>,
-    av1: std::collections::HashMap<SizeLimit, PathBuf>,
+    share: std::collections::HashMap<SizeLimit, PathBuf>,
     gif: Option<PathBuf>,
     selected: Action,
 }
 impl Review {
     fn path(&self) -> &PathBuf {
         match self.selected {
-            Action::Discord => self.discord.get(&self.limit),
-            Action::Av1 => self.av1.get(&self.limit),
+            Action::Share => self.share.get(&self.limit),
             Action::Gif => self.gif.as_ref(),
             _ => None,
         }
         .unwrap_or(&self.original)
+    }
+}
+
+pub(crate) fn file_size(path: &Path) -> String {
+    match path.metadata() {
+        Ok(m) if m.len() >= 1_000_000_000 => format!("{:.2} GB", m.len() as f64 / 1e9),
+        Ok(m) if m.len() >= 10_000_000 => format!("{:.0} MB", m.len() as f64 / 1e6),
+        Ok(m) => format!("{:.1} MB", m.len() as f64 / 1e6),
+        Err(_) => "File missing".into(),
+    }
+}
+
+fn summary(path: &Path, used: Option<Encoder>) -> String {
+    match media::probe(path) {
+        Ok(clip) => {
+            let s = clip.duration.round() as u64;
+            format!(
+                "{}:{:02}  ·  {} × {}  ·  {:.0} fps  ·  {}",
+                s / 60,
+                s % 60,
+                clip.width,
+                clip.height,
+                clip.fps,
+                used.map(Encoder::label)
+                    .unwrap_or_else(|| clip.codec.to_uppercase().replace("H264", "H.264"))
+            )
+        }
+        Err(_) => used.map(Encoder::label).unwrap_or_default(),
     }
 }
 
@@ -101,6 +139,9 @@ struct App {
     sound: Sound,
     rate: FrameRate,
     quality: Quality,
+    /// The format the user picked, if any. Otherwise the most efficient one available.
+    chosen: Option<Codec>,
+    encoders: Option<Vec<Encoder>>,
     review: Option<Review>,
     image: Option<PathBuf>,
     folder: Option<PathBuf>,
@@ -108,7 +149,11 @@ struct App {
     tx: Sender<Event>,
     hover: Option<Action>,
     focus: Option<Action>,
+    pressed: Option<Action>,
     hits: Vec<view::Hit>,
+    tick: u32,
+    discard: bool,
+    confirm_discard: bool,
 }
 
 fn notify(hwnd: usize, tx: &Sender<Event>, event: Event) {
@@ -128,16 +173,71 @@ fn all_displays() -> (Target, String) {
 impl App {
     fn size(&self) -> (i32, i32) {
         match self.phase {
-            Phase::Recording(..) => (336, 54),
-            Phase::Review => (420, 400),
-            Phase::Busy(_) => (420, 176),
-            Phase::Ready if self.video => (420, 560),
-            Phase::Ready => (420, 358),
+            Phase::Recording(..) => (324, 52),
+            Phase::Review => (view::WIDTH, 414),
+            Phase::Busy(_) => (view::WIDTH, 176),
+            Phase::Ready if self.video => (view::WIDTH, 618),
+            Phase::Ready => (view::WIDTH, 372),
+        }
+    }
+    fn supports(&self, codec: Codec) -> bool {
+        match &self.encoders {
+            Some(found) => encode::best(found, codec).is_some(),
+            None => codec == Codec::H264,
+        }
+    }
+    fn codec(&self) -> Codec {
+        let found = self.encoders.as_deref().unwrap_or(&[encode::SOFTWARE]);
+        match self.chosen {
+            Some(c) if self.supports(c) => c,
+            _ => encode::preferred(found),
+        }
+    }
+    fn encoder_note(&self) -> String {
+        let Some(found) = &self.encoders else {
+            return "Checking your graphics card…".into();
+        };
+        match encode::best(found, self.codec()) {
+            Some(e) if e.hardware() => {
+                format!(
+                    "{} on your {} GPU  ·  full resolution",
+                    e.codec.label(),
+                    e.vendor.label()
+                )
+            }
+            _ => "No hardware encoder found  ·  using the CPU".into(),
+        }
+    }
+    fn stop_hint(&self) -> &'static str {
+        match self.win.shortcut {
+            "Print Screen" => "Print Screen",
+            "System tray" => "the tray icon",
+            _ => "Ctrl + Shift + F9",
+        }
+    }
+    fn settings(&self) -> Settings {
+        Settings {
+            rate: self.rate,
+            quality: self.quality,
+            codec: self.chosen,
+            mic: self.sound.mic,
+            system: self.sound.desktop,
+        }
+    }
+    fn timer(&self, id: usize, ms: u32, on: bool) {
+        unsafe {
+            if on {
+                SetTimer(self.win.handle, id, ms, None);
+            } else {
+                KillTimer(self.win.handle, id);
+            }
         }
     }
     fn show(&mut self, center: bool) {
         self.hover = None;
         self.focus = None;
+        self.pressed = None;
+        self.timer(SPIN_TIMER, 33, matches!(self.phase, Phase::Busy(_)));
         self.win.show(
             self.size(),
             matches!(self.phase, Phase::Recording(..)),
@@ -214,21 +314,27 @@ impl App {
         let hwnd = self.win.handle as usize;
         self.win.hide();
         if self.video {
-            let sound = self.sound;
-            let rate = self.rate;
-            let quality = self.quality;
+            let plan = Plan {
+                target: source,
+                sound: self.sound,
+                rate: self.rate,
+                quality: self.quality,
+                codec: self.codec(),
+                encoders: self
+                    .encoders
+                    .clone()
+                    .unwrap_or_else(|| vec![encode::SOFTWARE]),
+            };
             let stop = Arc::new(AtomicBool::new(false));
+            self.discard = false;
+            self.confirm_discard = false;
             self.win.enable_stop(true);
             self.phase = Phase::Recording(stop.clone(), None);
             self.show(true);
-            unsafe {
-                SetTimer(self.win.handle, 1, 500, None);
-            }
+            self.timer(BAR_TIMER, 500, true);
             thread::spawn(move || {
-                let result = record(source, sound, rate, quality, &file, &stop, || {
-                    notify(hwnd, &tx, Event::Started)
-                });
-                notify(hwnd, &tx, Event::Recorded(result.map(|_| file)));
+                let result = record(&plan, &file, &stop, || notify(hwnd, &tx, Event::Started));
+                notify(hwnd, &tx, Event::Recorded(result.map(|used| (file, used))));
             });
         } else {
             self.phase = Phase::Busy("Saving image…");
@@ -247,14 +353,15 @@ impl App {
         if let Phase::Recording(stop, _) = &self.phase {
             stop.store(true, Ordering::Release);
             self.win.enable_stop(false);
-            unsafe {
-                KillTimer(self.win.handle, 1);
-            }
+            self.timer(BAR_TIMER, 0, false);
             self.win.hide();
-            self.phase = Phase::Busy("Saving original…");
-            unsafe {
-                SetTimer(self.win.handle, 2, 650, None);
-            }
+            self.phase = Phase::Busy(if self.discard {
+                "Discarding…"
+            } else {
+                "Saving recording…"
+            });
+            // Show progress only if saving takes a moment, so short clips go straight to review.
+            self.timer(SHOW_TIMER, 650, true);
         }
     }
     fn select(&mut self, action: Action) {
@@ -263,8 +370,7 @@ impl App {
         };
         let limit = review.limit;
         let preset = match action {
-            Action::Discord if !review.discord.contains_key(&limit) => Preset::Discord,
-            Action::Av1 if !review.av1.contains_key(&limit) => Preset::Av1,
+            Action::Share if !review.share.contains_key(&limit) => Preset::Share,
             Action::Gif if review.gif.is_none() => Preset::Gif,
             _ => {
                 review.selected = action;
@@ -275,37 +381,44 @@ impl App {
         let input = review.original.clone();
         let tx = self.tx.clone();
         let hwnd = self.win.handle as usize;
+        let encoders = self.encoders.clone().unwrap_or_default();
         self.phase = Phase::Busy(if preset == Preset::Gif {
             "Creating GIF…"
-        } else if preset == Preset::Av1 {
-            "Encoding AV1…"
         } else {
-            "Encoding H.264…"
+            "Making a shareable MP4…"
         });
-        self.show(true);
+        self.show(false);
         thread::spawn(move || {
             notify(
                 hwnd,
                 &tx,
-                Event::Exported(preset, media::export_with_limit(&input, preset, limit)),
+                Event::Exported(
+                    preset,
+                    media::export_with_limit(&input, preset, limit, &encoders),
+                ),
             )
         });
     }
     fn receive(&mut self, event: Event) {
-        if let Event::Started = event {
-            if let Phase::Recording(_, time) = &mut self.phase {
-                *time = Some(Instant::now());
+        match event {
+            Event::Started => {
+                if let Phase::Recording(_, time) = &mut self.phase {
+                    *time = Some(Instant::now());
+                }
+                return;
             }
-            return;
+            Event::Encoders(found) => {
+                self.encoders = Some(found);
+                return;
+            }
+            _ => {}
         }
-        unsafe {
-            KillTimer(self.win.handle, 1);
-            KillTimer(self.win.handle, 2);
-        }
+        self.timer(BAR_TIMER, 0, false);
+        self.timer(SHOW_TIMER, 0, false);
         self.win.enable_stop(false);
         self.status.clear();
         let result = match event {
-            Event::Started => return,
+            Event::Started | Event::Encoders(_) => return,
             Event::Snip(result) => {
                 self.phase = if self.review.is_some() {
                     Phase::Review
@@ -336,29 +449,52 @@ impl App {
                 }
                 .into();
             }),
-            Event::Recorded(result) => result.map(|path| {
-                self.review = Some(Review {
-                    original: path,
-                    limit: SizeLimit::default(),
-                    discord: Default::default(),
-                    av1: Default::default(),
-                    gif: None,
-                    selected: Action::Original,
-                });
-            }),
+            Event::Discarded => {
+                self.phase = Phase::Ready;
+                self.review = None;
+                self.show(true);
+                return;
+            }
+            Event::Recorded(result) => {
+                if self.discard {
+                    self.discard = false;
+                    if let Ok((path, _)) = &result {
+                        let path = path.clone();
+                        let tx = self.tx.clone();
+                        let hwnd = self.win.handle as usize;
+                        self.phase = Phase::Busy("Discarding…");
+                        thread::spawn(move || {
+                            if let Err(e) = std::fs::remove_file(&path) {
+                                eprintln!("Discard: {e}");
+                            }
+                            notify(hwnd, &tx, Event::Discarded);
+                        });
+                        return;
+                    }
+                    self.phase = Phase::Ready;
+                    self.show(true);
+                    return;
+                }
+                result.map(|(path, used)| {
+                    self.review = Some(Review {
+                        summary: summary(&path, Some(used)),
+                        original: path,
+                        limit: SizeLimit::default(),
+                        share: Default::default(),
+                        gif: None,
+                        selected: Action::Original,
+                    });
+                })
+            }
             Event::Exported(preset, result) => result.map(|path| {
                 if let Some(r) = &mut self.review {
                     match preset {
-                        Preset::Discord => {
+                        Preset::Share => {
                             if path == r.original {
                                 self.status = "Already fits".into();
                             }
-                            r.discord.insert(r.limit, path);
-                            r.selected = Action::Discord;
-                        }
-                        Preset::Av1 => {
-                            r.av1.insert(r.limit, path);
-                            r.selected = Action::Av1;
+                            r.share.insert(r.limit, path);
+                            r.selected = Action::Share;
                         }
                         Preset::Gif => {
                             r.gif = Some(path);
@@ -384,9 +520,17 @@ impl App {
             return Ok(true);
         }
         if matches!(self.phase, Phase::Recording(..)) {
+            // Discarding needs a second click so a stray click never loses a recording.
+            if action == Action::Discard && !self.confirm_discard {
+                self.confirm_discard = true;
+                return Ok(true);
+            }
+            self.discard = action == Action::Discard;
+            self.confirm_discard = false;
             self.stop();
             return Ok(true);
         }
+        let before = self.settings();
         match action {
             Action::Exit => return Ok(false),
             Action::Close if !self.win.has_tray() => return Ok(false),
@@ -413,11 +557,18 @@ impl App {
             }
             Action::Rate(rate) => self.rate = rate,
             Action::Quality(q) => self.quality = q,
+            Action::Codec(c) => {
+                if self.supports(c) {
+                    self.chosen = Some(c);
+                }
+            }
             Action::Limit(limit) => {
                 if let Some(r) = &mut self.review {
                     if r.limit != limit {
                         r.limit = limit;
-                        r.selected = Action::Original;
+                        if r.selected == Action::Share {
+                            r.selected = Action::Original;
+                        }
                         self.status.clear();
                     }
                 }
@@ -430,21 +581,44 @@ impl App {
             }
             Action::Mic => self.sound.mic = !self.sound.mic,
             Action::Start => self.start()?,
-            Action::Stop => self.stop(),
-            Action::Discord | Action::Av1 | Action::Gif | Action::Original => self.select(action),
-            Action::Reveal | Action::Copy => {
+            Action::Stop | Action::Discard => self.stop(),
+            Action::Share | Action::Gif | Action::Original => self.select(action),
+            Action::Reveal | Action::Copy | Action::Play => {
                 let file = self
                     .review
                     .as_ref()
                     .map(Review::path)
                     .or(self.image.as_ref())
-                    .ok_or("No saved file.")?;
-                if action == Action::Copy {
-                    self.win.copy_file(file)?;
-                    self.status = "Copied".into();
-                } else {
-                    self.win.reveal(file)?;
+                    .ok_or("No saved file.")?
+                    .clone();
+                match action {
+                    Action::Copy => {
+                        self.win.copy_file(&file)?;
+                        self.status = "Copied".into();
+                    }
+                    Action::Play => unsafe {
+                        let path = wide(&file.to_string_lossy());
+                        if (ShellExecuteW(
+                            self.win.handle,
+                            w!("open"),
+                            path.as_ptr(),
+                            null_mut(),
+                            null_mut(),
+                            SW_SHOWNORMAL,
+                        ) as usize)
+                            <= 32
+                        {
+                            return Err("No app is set up to play this file.".into());
+                        }
+                    },
+                    _ => self.win.reveal(&file)?,
                 }
+            }
+        }
+        let after = self.settings();
+        if after != before {
+            if let Err(e) = after.save() {
+                eprintln!("Settings: {e}");
             }
         }
         Ok(true)
@@ -511,15 +685,21 @@ fn main() {
         None
     });
     let (tx, rx) = mpsc::channel();
+    let saved = Settings::load();
     let mut app = App {
         win,
         tx,
         phase: Phase::Ready,
         video: false,
         source: all_displays(),
-        sound: Sound::default(),
-        rate: FrameRate::default(),
-        quality: Quality::default(),
+        sound: Sound {
+            mic: saved.mic,
+            desktop: saved.system,
+        },
+        rate: saved.rate,
+        quality: saved.quality,
+        chosen: saved.codec,
+        encoders: None,
         review: None,
         image: None,
         folder,
@@ -527,7 +707,37 @@ fn main() {
         hits: Vec::new(),
         hover: None,
         focus: None,
+        pressed: None,
+        tick: 0,
+        discard: false,
+        confirm_discard: false,
     };
+    {
+        // Testing encoders takes a few seconds the first time. The panel stays usable meanwhile.
+        let tx = app.tx.clone();
+        let hwnd = app.win.handle as usize;
+        thread::spawn(move || notify(hwnd, &tx, Event::Encoders(encode::detect())));
+    }
+    // `Glimt.exe --review <video>` opens the sharing screen for an existing recording.
+    let args: Vec<_> = std::env::args_os().collect();
+    if let Some(file) = args
+        .iter()
+        .position(|a| a == "--review")
+        .and_then(|i| args.get(i + 1))
+        .map(PathBuf::from)
+        .filter(|f| f.is_file())
+    {
+        app.video = true;
+        app.review = Some(Review {
+            summary: summary(&file, None),
+            original: file,
+            limit: SizeLimit::default(),
+            share: Default::default(),
+            gif: None,
+            selected: Action::Original,
+        });
+        app.phase = Phase::Review;
+    }
     if !app.win.has_tray() || !std::env::args_os().any(|arg| arg == "--tray") {
         app.show(true);
     }
@@ -568,14 +778,29 @@ fn main() {
                         app.receive(ev);
                     }
                 }
-                WM_TIMER if msg.wParam == 2 => {
-                    KillTimer(hwnd, 2);
+                WM_TIMER if msg.wParam == SHOW_TIMER => {
+                    KillTimer(hwnd, SHOW_TIMER);
                     if matches!(app.phase, Phase::Busy(_)) {
                         app.show(true);
                     }
                 }
-                WM_TIMER | REDRAW => {}
+                WM_TIMER => app.tick = app.tick.wrapping_add(1),
+                REDRAW => {}
+                WM_MOUSELEAVE => {
+                    if app.hover.is_none() {
+                        continue;
+                    }
+                    app.hover = None;
+                    app.pressed = None;
+                }
                 WM_MOUSEMOVE => {
+                    let mut track = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    TrackMouseEvent(&mut track);
                     let hover = app.action_at(msg.lParam);
                     SetCursor(LoadCursorW(
                         null_mut(),
@@ -588,6 +813,7 @@ fn main() {
                 }
                 WM_LBUTTONDOWN => {
                     down = app.action_at(msg.lParam);
+                    app.pressed = down;
                     if down.is_none() {
                         ReleaseCapture();
                         SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
@@ -595,6 +821,7 @@ fn main() {
                 }
                 WM_LBUTTONUP => {
                     app.focus = None;
+                    app.pressed = None;
                     if down == app.action_at(msg.lParam) {
                         action = down;
                     }

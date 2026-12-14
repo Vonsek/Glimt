@@ -45,6 +45,24 @@ unsafe extern "system" fn print_screen(code: i32, message: usize, event: isize) 
                 && PostMessageW(OWNER.get(), WM_HOTKEY, 1, 0) != 0
             {
                 HELD.set(key);
+                if key == VK_S as u32 {
+                    // Windows opens Start when Win is released with no other key seen in between.
+                    // A key that nothing uses keeps the swallowed Win + Shift + S from doing that.
+                    let mask = |flags| INPUT {
+                        r#type: INPUT_KEYBOARD,
+                        Anonymous: INPUT_0 {
+                            ki: KEYBDINPUT {
+                                wVk: 0xe8,
+                                wScan: 0,
+                                dwFlags: flags,
+                                time: 0,
+                                dwExtraInfo: 0,
+                            },
+                        },
+                    };
+                    let inputs = [mask(0), mask(KEYEVENTF_KEYUP)];
+                    SendInput(2, inputs.as_ptr(), size_of::<INPUT>() as i32);
+                }
                 return 1;
             }
         }

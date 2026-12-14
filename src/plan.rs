@@ -1,13 +1,14 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SizeLimit {
+    /// Discord's upload limit without Nitro.
     #[default]
-    Mb19 = 19,
+    Mb10 = 10,
+    Mb25 = 25,
     Mb50 = 50,
     Mb100 = 100,
-    Mb200 = 200,
     Mb500 = 500,
 }
-pub const LIMIT: u64 = SizeLimit::Mb19.bytes();
+pub const LIMIT: u64 = SizeLimit::Mb10.bytes();
 
 #[derive(Debug)]
 pub struct Budget {
@@ -22,13 +23,7 @@ pub fn budget(seconds: f64, audio: bool, attempt: u32) -> Result<Budget, String>
     SizeLimit::default().budget(seconds, audio, attempt)
 }
 impl SizeLimit {
-    pub const ALL: [Self; 5] = [
-        Self::Mb19,
-        Self::Mb50,
-        Self::Mb100,
-        Self::Mb200,
-        Self::Mb500,
-    ];
+    pub const ALL: [Self; 5] = [Self::Mb10, Self::Mb25, Self::Mb50, Self::Mb100, Self::Mb500];
     pub const fn mb(self) -> u64 {
         self as u64
     }
@@ -86,7 +81,7 @@ mod tests {
     #[test]
     fn larger_presets_increase_the_gameplay_budget() {
         let mut previous = 0;
-        for (limit, mb) in SizeLimit::ALL.into_iter().zip([19, 50, 100, 200, 500]) {
+        for (limit, mb) in SizeLimit::ALL.into_iter().zip([10, 25, 50, 100, 500]) {
             assert_eq!(limit.bytes(), mb * 1_000_000);
             let b = limit.budget(106.88, true, 0).unwrap();
             assert!(b.video > previous);
@@ -97,15 +92,15 @@ mod tests {
     #[test]
     fn share_gameplay_at_thirty_fps_and_retain_sixty_for_short_clips() {
         let long = budget(106.88, true, 0).unwrap();
-        assert_eq!((long.width, long.height, long.fps), (1280, 720, 30));
-        assert_eq!(budget(12., true, 0).unwrap().fps, 60);
+        assert_eq!((long.width, long.height, long.fps), (768, 432, 20));
+        assert_eq!(budget(4., true, 0).unwrap().fps, 60);
     }
     #[test]
     fn size_cap_includes_audio_and_container() {
-        for seconds in [1., 15., 90., 300., 900.] {
+        for seconds in [1., 15., 90., 300., 600.] {
             for sound in [true, false] {
                 let b = budget(seconds, sound, 0).unwrap();
-                assert!(((b.video + b.audio) as f64) * seconds / 8. < 19_000_000.0 * 0.97);
+                assert!(((b.video + b.audio) as f64) * seconds / 8. < LIMIT as f64 * 0.97);
                 assert_eq!(b.audio > 0, sound);
                 let retry = budget(seconds, sound, 1).unwrap();
                 assert!(retry.video < b.video);

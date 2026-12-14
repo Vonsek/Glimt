@@ -40,6 +40,22 @@ fn main() {
         "101 ICON \"glimt.ico\"\n1 24 \"glimt.manifest\"\n",
     )
     .unwrap();
+    let msvc = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+    if !msvc {
+        // MinGW: compile the same resource script with windres into a linkable object.
+        let windres = env::var("WINDRES").unwrap_or_else(|_| "x86_64-w64-mingw32-windres".into());
+        let status = Command::new(windres)
+            .current_dir(&out)
+            .args(["glimt.rc", "-O", "coff", "-o", "glimt.res.o"])
+            .status()
+            .expect("windres required for the GNU target");
+        assert!(status.success());
+        println!(
+            "cargo:rustc-link-arg-bin=glimt={}",
+            out.join("glimt.res.o").display()
+        );
+        return;
+    }
     let kits = PathBuf::from(env::var_os("ProgramFiles(x86)").unwrap_or_default())
         .join(r"Windows Kits\10\bin");
     let rc = fs::read_dir(kits)

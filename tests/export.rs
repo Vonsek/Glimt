@@ -35,7 +35,7 @@ fn export_real_media() {
     let before = fs::metadata(&large).unwrap().len();
     assert!(before > LIMIT);
     let timer = Instant::now();
-    let out = export(&large, Preset::Discord).unwrap();
+    let out = export(&large, Preset::Share).unwrap();
     let after = fs::metadata(&out).unwrap().len();
     println!("{before} -> {after} bytes in {:?}", timer.elapsed());
     assert!(after <= LIMIT && after > 100_000);
@@ -45,12 +45,10 @@ fn export_real_media() {
     assert_eq!(fs::metadata(&large).unwrap().len(), before);
     let larger = glimt::plan::SizeLimit::Mb50;
     assert_eq!(
-        glimt::media::export_with_limit(&large, Preset::Discord, larger).unwrap(),
+        glimt::media::export_with_limit(&large, Preset::Share, larger, &[glimt::encode::SOFTWARE])
+            .unwrap(),
         large
     );
-    let other = glimt::media::export_with_limit(&large, Preset::Av1, larger).unwrap();
-    assert_eq!(other, large.with_extension("AV1.50MB.mp4"));
-    assert!(fs::metadata(&other).unwrap().len() <= larger.bytes());
     run(encoder()
         .unwrap()
         .arg("-i")
@@ -58,22 +56,7 @@ fn export_real_media() {
         .args(["-an", "-t", "1", "-c:v", "copy"])
         .arg(&small))
     .unwrap();
-    assert_eq!(export(&small, Preset::Discord).unwrap(), small);
-    let av1 = export(&large, Preset::Av1).unwrap();
-    let codec = run(command("ffprobe.exe")
-        .unwrap()
-        .args([
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=codec_name",
-            "-of",
-            "csv=p=0",
-        ])
-        .arg(&av1))
-    .unwrap();
-    assert_eq!(codec, "av1");
-    assert!(fs::metadata(&av1).unwrap().len() <= LIMIT && probe(&av1).unwrap().sound);
+    assert_eq!(export(&small, Preset::Share).unwrap(), small);
     let gif = export(&small, Preset::Gif).unwrap();
     let frames = run(command("ffprobe.exe")
         .unwrap()
@@ -86,7 +69,7 @@ fn export_real_media() {
         ])
         .arg(&gif))
     .unwrap();
-    assert_eq!(frames, "12");
+    assert_eq!(frames, "15");
     assert!(!probe(&gif).unwrap().sound);
     fs::remove_dir_all(dir).unwrap();
 }

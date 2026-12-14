@@ -91,3 +91,89 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+/// Recording choices that persist between launches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub rate: crate::record::FrameRate,
+    pub quality: crate::quality::Quality,
+    pub codec: Option<crate::encode::Codec>,
+    pub mic: bool,
+    pub system: bool,
+}
+
+impl Settings {
+    fn path() -> Outcome<PathBuf> {
+        Ok(config()?.with_file_name("settings.txt"))
+    }
+    pub fn parse(text: &str) -> Self {
+        use crate::{encode::Codec, quality::Quality, record::FrameRate};
+        let mut s = Self::default();
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            match key.trim() {
+                "fps" => {
+                    if let Some(r) = FrameRate::ALL
+                        .into_iter()
+                        .find(|r| r.fps().to_string() == value.trim())
+                    {
+                        s.rate = r;
+                    }
+                }
+                "quality" => s.quality = Quality::from_key(value.trim()).unwrap_or_default(),
+                "format" => {
+                    s.codec = Codec::ALL
+                        .into_iter()
+                        .find(|c| c.label().eq_ignore_ascii_case(value.trim()))
+                }
+                "microphone" => s.mic = value.trim() == "on",
+                "system_audio" => s.system = value.trim() == "on",
+                _ => {}
+            }
+        }
+        s
+    }
+    pub fn text(&self) -> String {
+        let on = |b: bool| if b { "on" } else { "off" };
+        format!(
+            "fps={}\nquality={}\nformat={}\nmicrophone={}\nsystem_audio={}\n",
+            self.rate.fps(),
+            self.quality.key(),
+            self.codec.map(|c| c.label()).unwrap_or("auto"),
+            on(self.mic),
+            on(self.system)
+        )
+    }
+    pub fn load() -> Self {
+        Self::path()
+            .ok()
+            .and_then(|p| fs::read_to_string(p).ok())
+            .map(|t| Self::parse(&t))
+            .unwrap_or_default()
+    }
+    pub fn save(&self) -> Outcome<()> {
+        let path = Self::path()?;
+        fs::create_dir_all(path.parent().ok_or("Missing settings directory.")?).map_err(io)?;
+        fs::write(path, self.text()).map_err(io)
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::Settings;
+    use crate::{encode::Codec, quality::Quality, record::FrameRate};
+    #[test]
+    fn settings_round_trip() {
+        let s = Settings {
+            rate: FrameRate::Fps120,
+            quality: Quality::Best,
+            codec: Some(Codec::Hevc),
+            mic: true,
+            system: false,
+        };
+        assert_eq!(Settings::parse(&s.text()), s);
+        assert_eq!(Settings::parse("garbage"), Settings::default());
+    }
+}

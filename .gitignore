@@ -10,3 +10,4 @@
 *.pcm
 *.log
 *.pdb
+/dist/
