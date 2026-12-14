@@ -1,0 +1,67 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: rustup update stable && rustup default stable
+
+      - name: FFmpeg (BtbN GPL shared build)
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\ffmpeg.zip"
+          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip" -OutFile $zip
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\ff"
+          $root = Get-ChildItem "$env:RUNNER_TEMP\ff" -Directory | Select-Object -First 1
+          New-Item -ItemType Directory -Force media | Out-Null
+          Copy-Item "$($root.FullName)\bin\ffmpeg.exe","$($root.FullName)\bin\ffprobe.exe" media
+          Copy-Item "$($root.FullName)\bin\*.dll" media
+          Copy-Item "$($root.FullName)\LICENSE.txt" media\FFMPEG-LICENSE.txt
+          $help = & .\media\ffmpeg.exe -hide_banner -h filter=gfxcapture
+          if (-not ($help -match 'dup_frames')) { throw 'FFmpeg build lacks gfxcapture' }
+
+      - name: Check
+        shell: pwsh
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Test
+        shell: pwsh
+        run: |
+          $env:PATH = (Resolve-Path .\media).Path + ';' + $env:PATH
+          cargo test --locked --release
+
+      - name: Package
+        shell: pwsh
+        run: |
+          cargo build --locked --release
+          New-Item -ItemType Directory -Force stage\media | Out-Null
+          Copy-Item target\release\glimt.exe stage\Glimt.exe
+          Copy-Item media\* stage\media
+          Copy-Item README.md stage
+          Copy-Item packaging\uninstall.ps1 stage\Uninstall.ps1
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path stage\* -DestinationPath dist\Glimt-Windows-x64.zip
+          Copy-Item packaging\install.ps1 dist\install.ps1
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag.TrimStart('v')
+          gh release create $tag dist\Glimt-Windows-x64.zip dist\install.ps1 --title "Glimt $version for Windows" --notes-file packaging\release-notes.md --latest
