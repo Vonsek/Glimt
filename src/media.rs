@@ -1,4 +1,4 @@
-use crate::plan::{budget, LIMIT};
+use crate::plan::SizeLimit;
 use std::{
     fs,
     os::windows::process::CommandExt,
@@ -103,16 +103,22 @@ pub enum Preset {
 }
 
 pub fn export(input: &Path, mode: Preset) -> Outcome<PathBuf> {
+    export_with_limit(input, mode, SizeLimit::default())
+}
+pub fn export_with_limit(input: &Path, mode: Preset, limit: SizeLimit) -> Outcome<PathBuf> {
     let clip = probe(input)?;
-    if mode == Preset::Discord && clip.h264 && fs::metadata(input).map_err(io)?.len() <= LIMIT {
+    if mode == Preset::Discord
+        && clip.h264
+        && fs::metadata(input).map_err(io)?.len() <= limit.bytes()
+    {
         return Ok(input.to_owned());
     }
     let ext = match mode {
-        Preset::Gif => "gif",
-        Preset::Discord => "19MB.mp4",
-        Preset::Av1 => "AV1.19MB.mp4",
+        Preset::Gif => "gif".to_owned(),
+        Preset::Discord => format!("{}MB.mp4", limit.mb()),
+        Preset::Av1 => format!("AV1.{}MB.mp4", limit.mb()),
     };
-    let dest = input.with_extension(ext);
+    let dest = input.with_extension(&ext);
     if dest.exists() {
         return Err(format!("File already exists.\n{}", dest.display()));
     }
@@ -125,7 +131,7 @@ pub fn export(input: &Path, mode: Preset) -> Outcome<PathBuf> {
     }
     let result = match mode {
         Preset::Gif => make_gif(input, &tmp),
-        Preset::Discord | Preset::Av1 => compress(input, &tmp, &clip, mode == Preset::Av1),
+        Preset::Discord | Preset::Av1 => compress(input, &tmp, &clip, mode == Preset::Av1, limit),
     }
     .and_then(|_| fs::rename(&tmp, &dest).map_err(io));
     if result.is_err() && tmp.exists() {
@@ -142,10 +148,10 @@ fn make_gif(input: &Path, tmp: &Path) -> Outcome<()> {
     Ok(())
 }
 
-fn compress(input: &Path, tmp: &Path, source: &Clip, av1: bool) -> Outcome<()> {
+fn compress(input: &Path, tmp: &Path, source: &Clip, av1: bool, limit: SizeLimit) -> Outcome<()> {
     let mut gpu = true;
     for attempt in 0..3 {
-        let b = budget(source.duration, source.sound, attempt)?;
+        let b = limit.budget(source.duration, source.sound, attempt)?;
         let fps = source.fps.min(f64::from(b.fps));
         let vf=format!("fps={fps},scale=w='min(iw,{})':h='min(ih,{})':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1,format=yuv420p",b.width,b.height);
         let encode = |gpu: bool| -> Outcome<()> {
@@ -215,7 +221,7 @@ fn compress(input: &Path, tmp: &Path, source: &Clip, av1: bool) -> Outcome<()> {
             encode(false).map_err(|e| format!("{first}\n{e}"))?;
         }
         let bytes = fs::metadata(tmp).map_err(io)?.len();
-        if bytes <= LIMIT {
+        if bytes <= limit.bytes() {
             let out = probe(tmp)?;
             if out.sound != source.sound || (source.duration - out.duration).abs() > 0.25 {
                 return Err("Exported audio or duration differs from the original.".into());
@@ -223,5 +229,8 @@ fn compress(input: &Path, tmp: &Path, source: &Clip, av1: bool) -> Outcome<()> {
             return Ok(());
         }
     }
-    Err("Unable to reach 19 MB. Your original is safe.".into())
+    Err(format!(
+        "Unable to reach {} MB. Your original is safe.",
+        limit.mb()
+    ))
 }

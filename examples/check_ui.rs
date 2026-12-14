@@ -275,6 +275,9 @@ fn main() {
         }
         until(|| rect(hwnd).bottom - rect(hwnd).top > 200 && unsafe { IsWindowVisible(hwnd) != 0 });
         wait(800);
+        for x in [133, 210, 287, 364, 56] {
+            press(hwnd, x, 145);
+        }
         snap("result");
         let file = files()
             .into_iter()
@@ -572,7 +575,7 @@ fn main() {
         let r = rect(hwnd);
         unsafe {
             IsWindowVisible(hwnd) != 0
-                && (r.bottom - r.top) * 96 / GetDpiForWindow(hwnd) as i32 == 352
+                && (r.bottom - r.top) * 96 / GetDpiForWindow(hwnd) as i32 == 400
         }
     });
     snap("review");
@@ -586,11 +589,11 @@ fn main() {
     println!("UI capture {clip:?}");
     assert!(!clip.sound && clip.duration > 1.8);
     check_bar(file, bar);
-    press(hwnd, 160, 163);
+    press(hwnd, 160, 211);
     until(|| file.with_extension("19MB.mp4").exists() || clip.h264);
     wait(450);
     snap("discord");
-    press(hwnd, 345, 163);
+    press(hwnd, 345, 211);
     until(|| file.with_extension("gif").exists());
     snap("gif");
     unsafe {

@@ -415,17 +415,35 @@ impl Canvas {
             if r.selected == Action::Av1 {
                 "AV1 playback requires a compatible player."
             } else {
-                "Discord uses H.264. AV1 is an alternative codec."
+                "Choose a size limit, then H.264 or AV1."
             },
             14,
             SOFT,
             400,
             false,
         );
+        for (i, limit) in glimt::plan::SizeLimit::ALL.into_iter().enumerate() {
+            let bounds = (20 + 77 * i as i32, 127, 72, 38);
+            let active = r.limit == limit;
+            self.button(
+                Action::Limit(limit),
+                bounds,
+                if active { MINT } else { PANEL },
+            );
+            self.text(
+                bounds,
+                &format!("{} MB", limit.mb()),
+                13,
+                if active { INK } else { TEXT },
+                600,
+                true,
+            );
+        }
+        let cap = format!("≤ {} MB", r.limit.mb());
         for (i, (a, title, sub)) in [
             (Action::Original, "Original", "Full size"),
-            (Action::Discord, "Discord", "Up to 19 MB"),
-            (Action::Av1, "AV1", "Up to 19 MB"),
+            (Action::Discord, "H.264", cap.as_str()),
+            (Action::Av1, "AV1", cap.as_str()),
             (Action::Gif, "GIF", "No audio"),
         ]
         .iter()
@@ -433,16 +451,16 @@ impl Canvas {
         {
             let x = 20 + i as i32 * 97;
             let selected = r.selected == *a;
-            self.button(*a, (x, 135, 89, 72), if selected { TINT } else { PANEL });
+            self.button(*a, (x, 183, 89, 72), if selected { TINT } else { PANEL });
             self.text(
-                (x, 143, 89, 26),
+                (x, 191, 89, 26),
                 title,
                 16,
                 if selected { MINT } else { TEXT },
                 650,
                 true,
             );
-            self.text((x, 170, 89, 25), sub, 13, SOFT, 400, true);
+            self.text((x, 218, 89, 25), sub, 13, SOFT, 400, true);
         }
         let path = r.path();
         let size = path
@@ -450,17 +468,17 @@ impl Canvas {
             .map(|m| format!("{:.2} MB", m.len() as f64 / 1e6))
             .unwrap_or_else(|_| "File missing".into());
         self.text(
-            (20, 212, 275, 32),
+            (20, 260, 275, 32),
             &path.file_name().unwrap_or_default().to_string_lossy(),
             13,
             SOFT,
             400,
             false,
         );
-        self.text((296, 212, 104, 32), &size, 14, TEXT, 600, true);
-        self.button(Action::Copy, (20, 251, 230, 46), MINT);
+        self.text((296, 260, 104, 32), &size, 14, TEXT, 600, true);
+        self.button(Action::Copy, (20, 299, 230, 46), MINT);
         self.text(
-            (20, 251, 230, 46),
+            (20, 299, 230, 46),
             if app.status == "Copied" {
                 "Copied ✓"
             } else {
@@ -471,12 +489,12 @@ impl Canvas {
             650,
             true,
         );
-        self.button(Action::Reveal, (260, 251, 140, 46), PANEL);
-        self.text((260, 251, 140, 46), "Show file  ↗", 15, TEXT, 600, true);
-        self.button(Action::New, (90, 305, 240, 34), BG);
-        self.text((90, 305, 240, 34), "New recording", 14, SOFT, 600, true);
+        self.button(Action::Reveal, (260, 299, 140, 46), PANEL);
+        self.text((260, 299, 140, 46), "Show file  ↗", 15, TEXT, 600, true);
+        self.button(Action::New, (90, 353, 240, 34), BG);
+        self.text((90, 353, 240, 34), "New recording", 14, SOFT, 600, true);
         if app.status == "Already fits" {
-            self.text((16, 306, 96, 32), &app.status, 12, MINT, 500, false);
+            self.text((16, 354, 96, 32), &app.status, 12, MINT, 500, false);
         }
     }
     fn render(&mut self, app: &App) {

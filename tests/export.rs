@@ -43,6 +43,14 @@ fn export_real_media() {
     assert_eq!(info.fps, 30.);
     assert!(info.sound && (info.duration - 12.).abs() < 0.1);
     assert_eq!(fs::metadata(&large).unwrap().len(), before);
+    let larger = glimt::plan::SizeLimit::Mb50;
+    assert_eq!(
+        glimt::media::export_with_limit(&large, Preset::Discord, larger).unwrap(),
+        large
+    );
+    let other = glimt::media::export_with_limit(&large, Preset::Av1, larger).unwrap();
+    assert_eq!(other, large.with_extension("AV1.50MB.mp4"));
+    assert!(fs::metadata(&other).unwrap().len() <= larger.bytes());
     run(encoder()
         .unwrap()
         .arg("-i")

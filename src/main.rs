@@ -9,6 +9,7 @@ use desktop::{Window, CLOSE, EVENT, QUIT, REDRAW, RESTORE_TRAY, WAKE};
 use glimt::{
     audio::Sound,
     media::{self, Outcome, Preset},
+    plan::SizeLimit,
     record::{record, FrameRate},
     screen::{current_display, new_path, snapshot, wide, Area, Target},
 };
@@ -43,6 +44,7 @@ enum Action {
     Mic,
     System,
     Rate(FrameRate),
+    Limit(SizeLimit),
     Start,
     Stop,
     Original,
@@ -71,16 +73,17 @@ enum Phase {
 
 struct Review {
     original: PathBuf,
-    discord: Option<PathBuf>,
-    av1: Option<PathBuf>,
+    limit: SizeLimit,
+    discord: std::collections::HashMap<SizeLimit, PathBuf>,
+    av1: std::collections::HashMap<SizeLimit, PathBuf>,
     gif: Option<PathBuf>,
     selected: Action,
 }
 impl Review {
     fn path(&self) -> &PathBuf {
         match self.selected {
-            Action::Discord => self.discord.as_ref(),
-            Action::Av1 => self.av1.as_ref(),
+            Action::Discord => self.discord.get(&self.limit),
+            Action::Av1 => self.av1.get(&self.limit),
             Action::Gif => self.gif.as_ref(),
             _ => None,
         }
@@ -123,7 +126,7 @@ impl App {
     fn size(&self) -> (i32, i32) {
         match self.phase {
             Phase::Recording(..) => (336, 54),
-            Phase::Review => (420, 352),
+            Phase::Review => (420, 400),
             Phase::Busy(_) => (420, 176),
             Phase::Ready if self.video => (420, 480),
             Phase::Ready => (420, 358),
@@ -254,9 +257,10 @@ impl App {
         let Some(review) = &mut self.review else {
             return;
         };
+        let limit = review.limit;
         let preset = match action {
-            Action::Discord if review.discord.is_none() => Preset::Discord,
-            Action::Av1 if review.av1.is_none() => Preset::Av1,
+            Action::Discord if !review.discord.contains_key(&limit) => Preset::Discord,
+            Action::Av1 if !review.av1.contains_key(&limit) => Preset::Av1,
             Action::Gif if review.gif.is_none() => Preset::Gif,
             _ => {
                 review.selected = action;
@@ -270,16 +274,16 @@ impl App {
         self.phase = Phase::Busy(if preset == Preset::Gif {
             "Creating GIF…"
         } else if preset == Preset::Av1 {
-            "Encoding AV1 to 19 MB…"
+            "Encoding AV1…"
         } else {
-            "Compressing to 19 MB…"
+            "Encoding H.264…"
         });
         self.show(true);
         thread::spawn(move || {
             notify(
                 hwnd,
                 &tx,
-                Event::Exported(preset, media::export(&input, preset)),
+                Event::Exported(preset, media::export_with_limit(&input, preset, limit)),
             )
         });
     }
@@ -331,8 +335,9 @@ impl App {
             Event::Recorded(result) => result.map(|path| {
                 self.review = Some(Review {
                     original: path,
-                    discord: None,
-                    av1: None,
+                    limit: SizeLimit::default(),
+                    discord: Default::default(),
+                    av1: Default::default(),
                     gif: None,
                     selected: Action::Original,
                 });
@@ -344,11 +349,11 @@ impl App {
                             if path == r.original {
                                 self.status = "Already fits".into();
                             }
-                            r.discord = Some(path);
+                            r.discord.insert(r.limit, path);
                             r.selected = Action::Discord;
                         }
                         Preset::Av1 => {
-                            r.av1 = Some(path);
+                            r.av1.insert(r.limit, path);
                             r.selected = Action::Av1;
                         }
                         Preset::Gif => {
@@ -403,6 +408,15 @@ impl App {
                 self.show(false);
             }
             Action::Rate(rate) => self.rate = rate,
+            Action::Limit(limit) => {
+                if let Some(r) = &mut self.review {
+                    if r.limit != limit {
+                        r.limit = limit;
+                        r.selected = Action::Original;
+                        self.status.clear();
+                    }
+                }
+            }
             Action::System => self.sound.desktop = !self.sound.desktop,
             Action::Folder => {
                 if let Some(folder) = glimt::storage::choose(self.win.handle as usize)? {
