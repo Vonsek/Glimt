@@ -143,13 +143,25 @@ fn main() {
             })
         })
         .unwrap_or_default();
-    let quality = if std::env::args().any(|a| a == "--light") {
-        Quality::Light
-    } else if std::env::args().any(|a| a == "--high") {
-        Quality::High
+    let quality = if std::env::args().any(|a| a == "--small") {
+        Quality::Small
+    } else if std::env::args().any(|a| a == "--best") {
+        Quality::Best
     } else {
         Quality::default()
     };
+    let encoders = glimt::encode::detect();
+    println!("Encoders: {encoders:?}");
+    let codec = std::env::args()
+        .find_map(|arg| {
+            arg.strip_prefix("--codec=").map(|c| {
+                glimt::encode::Codec::ALL
+                    .into_iter()
+                    .find(|k| k.label().eq_ignore_ascii_case(c))
+                    .expect("invalid codec")
+            })
+        })
+        .unwrap_or_else(|| glimt::encode::preferred(&encoders));
     for (name, target) in cases {
         if target == window {
             let png = path.with_extension("png");
@@ -164,7 +176,15 @@ fn main() {
                 thread::sleep(Duration::from_secs(3));
                 stop.store(true, Ordering::Release);
             });
-            record(target, sound, rate, quality, &path, &stop, || {})
+            let plan = glimt::record::Plan {
+                target,
+                sound,
+                rate,
+                quality,
+                codec,
+                encoders: encoders.clone(),
+            };
+            record(&plan, &path, &stop, || {})
         });
         println!("{name}: {result:?} {:?}", timer.elapsed());
         result.unwrap();
@@ -180,7 +200,7 @@ fn main() {
             .arg(&path))
         .unwrap();
         let area = target.bounds().unwrap();
-        let (w, h) = quality.dimensions(area);
+        let (w, h) = (area.w / 2 * 2, area.h / 2 * 2);
         let x = (60 - area.x) * w / area.w;
         let y = (60 - area.y) * h / area.h;
         let patch_w = 192 * w / area.w;

@@ -98,7 +98,7 @@ impl Toolbar {
             let saved = SaveDC(dc);
             SetViewportOrgEx(dc, self.left, self.top, null_mut());
             SetBkMode(dc, TRANSPARENT as i32);
-            let c = Canvas::new(dc, self.scale);
+            let mut c = Canvas::new(dc, self.scale);
             c.fill((0, 0, self.width(), 56), 13, 0x141820);
             c.logo(12, 14, 28);
             for &(x, w, label, b) in &self.buttons {

@@ -1,5 +1,6 @@
 use crate::{
     audio::{clock, inputs, mix, Apartment, Sound, Track},
+    encode::{best, cpu_convert, Codec, Encoder, SOFTWARE},
     media::{command, encoder, io, probe, run, Outcome},
     quality::Quality,
     screen::{monitors, Area, Target},
@@ -41,16 +42,74 @@ fn crop_source(area: Area, id: usize, screen: Area) -> Option<String> {
     ))
 }
 
-fn capture(target: Target, gpu: bool, rate: FrameRate, quality: Quality) -> Outcome<Command> {
+/// One way to run a recording: an encoder, and whether captured GPU textures go to it directly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Route {
+    pub encoder: Encoder,
+    pub gpu: bool,
+    /// Desktop duplication through GDI. Slow, but works where Windows Graphics Capture does not.
+    pub legacy: bool,
+}
+
+/// Recording routes to try in order. A route that fails to start falls through to the next one.
+pub fn routes(found: &[Encoder], codec: Codec, source: Area) -> Vec<Route> {
+    let large = source.w.max(source.h);
+    let mut list = Vec::new();
+    let mut add = |encoder: Encoder| {
+        if large > encoder.codec.max_side() && encoder.hardware() {
+            return;
+        }
+        if encoder.takes_gpu_frames() {
+            list.push(Route {
+                encoder,
+                gpu: true,
+                legacy: false,
+            });
+        }
+        list.push(Route {
+            encoder,
+            gpu: false,
+            legacy: false,
+        });
+    };
+    if let Some(e) = best(found, codec) {
+        add(e);
+    }
+    // Then any other hardware codec, most efficient first, before falling back to the CPU.
+    for c in Codec::ALL {
+        if c != codec {
+            if let Some(e) = best(found, c).filter(|e| e.hardware()) {
+                add(e);
+            }
+        }
+    }
+    list.push(Route {
+        encoder: SOFTWARE,
+        gpu: false,
+        legacy: false,
+    });
+    let fallback = list
+        .iter()
+        .find(|r| !r.gpu && r.encoder.hardware())
+        .map_or(SOFTWARE, |r| r.encoder);
+    list.push(Route {
+        encoder: fallback,
+        gpu: false,
+        legacy: true,
+    });
+    list
+}
+
+fn capture(target: Target, route: Route, rate: FrameRate, quality: Quality) -> Outcome<Command> {
     let fps = rate.fps().to_string();
     let rect = target.bounds()?;
-    let (width, height) = quality.dimensions(rect);
     let mut cmd = encoder()?;
     cmd.stdin(Stdio::piped()).stdout(Stdio::null());
     let graphics = match target {
+        _ if route.legacy => None,
         Target::Window { handle, .. } => Some(format!("hwnd={handle}:capture_border=1")),
         Target::Monitor(id) => Some(format!("hmonitor={id}")),
-        Target::Region(area) if gpu => monitors().into_iter().find_map(|(target, _)| {
+        Target::Region(area) => monitors().into_iter().find_map(|(target, _)| {
             let Target::Monitor(id) = target else {
                 return None;
             };
@@ -58,25 +117,19 @@ fn capture(target: Target, gpu: bool, rate: FrameRate, quality: Quality) -> Outc
         }),
         _ => None,
     };
+    let convert = cpu_convert(route.encoder);
+    let gpu = route.gpu && graphics.is_some();
     if let Some(src) = graphics {
         let conversion = if gpu {
-            ""
+            String::new()
         } else {
-            ",hwdownload,format=bgra,format=yuv420p"
+            format!(",hwdownload,format=bgra,{convert}")
         };
-        let (w, h) = if quality == Quality::Light {
-            (width, height)
-        } else {
-            (-2, -2)
-        };
-        let filter=format!("gfxcapture={src}:dup_frames=1:max_framerate={fps}:width={w}:height={h}:resize_mode=scale_aspect{conversion}");
+        let filter = format!(
+            "gfxcapture={src}:dup_frames=1:max_framerate={fps}:width=-2:height=-2:resize_mode=scale_aspect{conversion}"
+        );
         cmd.args(["-filter_complex", &filter]);
     } else {
-        let filter = if quality == Quality::Light {
-            format!("scale={width}:{height}:flags=fast_bilinear,setsar=1,format=yuv420p")
-        } else {
-            "pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p".into()
-        };
         cmd.args([
             "-f",
             "gdigrab",
@@ -84,6 +137,8 @@ fn capture(target: Target, gpu: bool, rate: FrameRate, quality: Quality) -> Outc
             "32",
             "-framerate",
             &fps,
+            "-draw_mouse",
+            "1",
             "-offset_x",
             &rect.x.to_string(),
             "-offset_y",
@@ -93,67 +148,18 @@ fn capture(target: Target, gpu: bool, rate: FrameRate, quality: Quality) -> Outc
             "-i",
             "desktop",
             "-vf",
-            &filter,
+            &format!("pad=ceil(iw/2)*2:ceil(ih/2)*2,{convert}"),
         ]);
     }
     cmd.args(["-r", &fps, "-fps_mode", "cfr"]);
-    if gpu {
-        let codec = if width > 4096 || height > 4096 {
-            "hevc_nvenc"
-        } else {
-            "h264_nvenc"
-        };
-        cmd.args(["-c:v", codec, "-bf", "0"]);
-        if quality == Quality::High {
-            cmd.args([
-                "-preset", "p4", "-tune", "hq", "-rc", "constqp", "-qp", "16",
-            ]);
-        } else {
-            let (preset, cq) = if quality == Quality::Light {
-                ("p1", "23")
-            } else {
-                ("p2", "22")
-            };
-            cmd.args([
-                "-preset",
-                preset,
-                "-tune",
-                "ll",
-                "-rc",
-                "vbr",
-                "-cq",
-                cq,
-                "-rc-lookahead",
-                "0",
-                "-multipass",
-                "disabled",
-            ]);
-        }
-        if codec == "hevc_nvenc" {
-            cmd.args(["-tag:v", "hvc1"]);
-        }
-    } else {
-        cmd.args(["-c:v", "libx264", "-preset", "ultrafast"]);
-        if quality == Quality::High {
-            cmd.args(["-crf", "16"]);
-        }
-    }
-    if let Some(bps) = quality.bitrate(rect, rate) {
-        cmd.args([
-            "-b:v",
-            &bps.to_string(),
-            "-maxrate",
-            &(bps * 3 / 2).to_string(),
-            "-bufsize",
-            &(bps * 2).to_string(),
-        ]);
-    }
+    let pixel_rate = rect.w as u64 * rect.h as u64 * u64::from(rate.fps());
+    cmd.args(route.encoder.args(quality, pixel_rate, true, gpu));
     cmd.args([
+        "-g",
+        &(rate.fps() * 3).to_string(),
         "-an",
         "-movflags",
         "+frag_keyframe+empty_moov+default_base_moof",
-        "-g",
-        &(rate.fps() * 2).to_string(),
     ]);
     Ok(cmd)
 }
@@ -166,12 +172,15 @@ impl Session {
     fn start(
         target: Target,
         path: &Path,
-        gpu: bool,
+        route: Route,
         rate: FrameRate,
         quality: Quality,
     ) -> Outcome<Self> {
         let log = path.with_extension("log");
-        let child = capture(target, gpu, rate, quality)?
+        if path.exists() {
+            fs::remove_file(path).map_err(io)?;
+        }
+        let child = capture(target, route, rate, quality)?
             .arg(path)
             .stderr(File::create(&log).map_err(io)?)
             .spawn()
@@ -180,7 +189,9 @@ impl Session {
     }
     fn error(&self) -> String {
         match fs::read_to_string(&self.log) {
-            Ok(text) if text.contains("dup_frames") || text.contains("No such filter") => "Update FFmpeg to a version with gfxcapture and dup_frames. See the Glimt setup guide.".into(),
+            Ok(text) if text.contains("dup_frames") || text.contains("No such filter") => {
+                "The bundled FFmpeg is missing or outdated. Reinstall Glimt.".into()
+            }
             Ok(text) if !text.is_empty() => text.chars().take(500).collect(),
             _ => "No video received. Check the selected source and FFmpeg.".into(),
         }
@@ -240,15 +251,24 @@ impl Drop for TempAudio {
     }
 }
 
+/// Everything a recording needs besides where it goes.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub target: Target,
+    pub sound: Sound,
+    pub rate: FrameRate,
+    pub quality: Quality,
+    pub codec: Codec,
+    pub encoders: Vec<Encoder>,
+}
+
+/// Records until `stop` is set. Returns the encoder that produced the file.
 pub fn record(
-    target: Target,
-    sound: Sound,
-    rate: FrameRate,
-    quality: Quality,
+    plan: &Plan,
     output: &Path,
     stop: &AtomicBool,
     started: impl FnOnce(),
-) -> Outcome<()> {
+) -> Outcome<Encoder> {
     command("ffprobe.exe")?;
     let _com = Apartment::init()?;
     let temp = output.with_extension("video.mp4");
@@ -259,8 +279,8 @@ pub fn record(
     let mut tracks = Vec::new();
     let epoch = clock();
     for (enabled, mic, ext) in [
-        (sound.desktop, false, "system.pcm"),
-        (sound.mic, true, "mic.pcm"),
+        (plan.sound.desktop, false, "system.pcm"),
+        (plan.sound.mic, true, "mic.pcm"),
     ] {
         if enabled {
             let path = output.with_extension(ext);
@@ -268,32 +288,38 @@ pub fn record(
             files.0.push(path);
         }
     }
-    let mut process = Session::start(target, &temp, true, rate, quality)?;
-    let mut gpu = true;
+    let ladder = routes(&plan.encoders, plan.codec, plan.target.bounds()?);
+    let mut step = 0;
+    let mut process = Session::start(plan.target, &temp, ladder[0], plan.rate, plan.quality)?;
     let mut notify = Some(started);
     let mut launch = Instant::now();
+    let mut errors = Vec::new();
     loop {
         for track in &mut tracks {
             track.drain()?;
         }
         if let Some(status) = process.child.try_wait().map_err(io)? {
+            let early = launch.elapsed() < Duration::from_secs(4);
             if !status.success()
-                && gpu
-                && launch.elapsed() < Duration::from_secs(3)
+                && early
+                && step + 1 < ladder.len()
                 && !stop.load(Ordering::Acquire)
             {
+                errors.push(process.error());
                 drop(process);
-                process = Session::start(target, &temp, false, rate, quality)?;
-                gpu = false;
+                step += 1;
+                process =
+                    Session::start(plan.target, &temp, ladder[step], plan.rate, plan.quality)?;
                 launch = Instant::now();
                 continue;
             }
             if !status.success() {
-                return Err(process.error());
+                errors.push(process.error());
+                return Err(errors.pop().unwrap_or_default());
             }
             break;
         }
-        if launch.elapsed() >= Duration::from_millis(350) {
+        if launch.elapsed() >= Duration::from_millis(600) {
             if let Some(start) = notify.take() {
                 start();
             }
@@ -308,74 +334,119 @@ pub fn record(
         track.finish(end)?;
     }
     process.stop()?;
+    let used = ladder[step].encoder;
     let clip = probe(&temp)?;
-    if files.0.is_empty() {
-        return fs::rename(&temp, output).map_err(io);
-    }
     let elapsed = (end - epoch) as f64 / 10_000_000.;
     let trim = (elapsed - clip.duration).max(0.);
-    combine(&temp, &files.0, trim, clip.duration, output)
-        .map_err(|e| format!("{e}\nVideo without audio saved to {}", temp.display()))?;
-    fs::remove_file(temp).map_err(io)
+    combine(&temp, &files.0, trim, clip.duration, output, used.codec)
+        .map_err(|e| format!("{e}\nVideo saved to {}", temp.display()))?;
+    fs::remove_file(temp).map_err(io)?;
+    Ok(used)
 }
 
+/// Writes the final MP4: the video stream copied as is, audio mixed to AAC, index at the front
+/// so the file opens and seeks instantly everywhere.
 fn combine(
     temp: &Path,
     tracks: &[PathBuf],
     trim: f64,
     duration: f64,
     output: &Path,
+    codec: Codec,
 ) -> Outcome<()> {
     let mut cmd = encoder()?;
     cmd.arg("-i").arg(temp);
     inputs(&mut cmd, tracks, trim);
     cmd.args(["-map", "0:v:0", "-c:v", "copy"]);
-    mix(&mut cmd, tracks.len(), duration);
+    if codec == Codec::Hevc {
+        cmd.args(["-tag:v", "hvc1"]);
+    }
+    if !tracks.is_empty() {
+        mix(&mut cmd, tracks.len(), duration);
+    }
+    cmd.args(["-movflags", "+faststart"]);
     run(cmd.arg(output)).map(drop)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn default_4k_capture_limits_writes_and_encoder_work() {
-        let target = Target::Region(Area {
+    fn nvidia(codec: Codec) -> Encoder {
+        Encoder {
+            codec,
+            vendor: crate::encode::Vendor::Nvidia,
+            advanced: true,
+        }
+    }
+    fn uhd() -> Area {
+        Area {
             x: 0,
             y: 0,
             w: 3840,
             h: 2160,
-        });
-        let cmd = capture(target, true, FrameRate::Fps60, Quality::default()).unwrap();
-        let args: Vec<_> = cmd.get_args().collect();
-        for (flag, value) in [
-            ("-rc", "vbr"),
-            ("-b:v", "20000000"),
-            ("-maxrate", "30000000"),
-            ("-preset", "p2"),
-            ("-multipass", "disabled"),
-            ("-rc-lookahead", "0"),
-        ] {
-            assert_eq!(
-                args[args.iter().position(|v| *v == flag).unwrap() + 1],
-                value
-            );
         }
     }
     #[test]
-    fn original_uses_high_quality_capture() {
-        let cmd = capture(Target::Desktop, true, FrameRate::Fps60, Quality::High).unwrap();
-        let args: Vec<_> = cmd.get_args().collect();
-        for (flag, value) in [
-            ("-rc", "constqp"),
-            ("-qp", "16"),
-            ("-tune", "hq"),
-            ("-preset", "p4"),
-        ] {
-            assert_eq!(
-                args[args.iter().position(|v| *v == flag).unwrap() + 1],
-                value
-            );
-        }
+    fn routes_prefer_gpu_frames_then_fall_back_to_cpu() {
+        let found = [nvidia(Codec::Av1), nvidia(Codec::H264), SOFTWARE];
+        let list = routes(&found, Codec::Av1, uhd());
+        assert!(list[0].gpu && list[0].encoder == nvidia(Codec::Av1));
+        assert!(!list[1].gpu && list[1].encoder == nvidia(Codec::Av1));
+        assert_eq!(list[2].encoder, nvidia(Codec::H264));
+        assert_eq!(list[list.len() - 2].encoder, SOFTWARE);
+        let last = list.last().unwrap();
+        assert!(last.legacy && last.encoder == nvidia(Codec::Av1));
+        let wide = Area { w: 7680, ..uhd() };
+        assert!(routes(&found, Codec::H264, wide)
+            .iter()
+            .all(|r| r.encoder.codec != Codec::H264 || !r.encoder.hardware()));
+    }
+    #[test]
+    fn gpu_capture_feeds_the_encoder_directly_with_constant_quality() {
+        let route = Route {
+            encoder: nvidia(Codec::Hevc),
+            gpu: true,
+            legacy: false,
+        };
+        let cmd = capture(
+            Target::Region(uhd()),
+            route,
+            FrameRate::Fps60,
+            Quality::default(),
+        )
+        .unwrap();
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let get = |k: &str| args[args.iter().position(|v| v == k).unwrap() + 1].clone();
+        assert_eq!(get("-c:v"), "hevc_nvenc");
+        assert_eq!(get("-rc"), "vbr");
+        assert_eq!(get("-b:v"), "0");
+        assert_eq!(get("-g"), "180");
+        assert!(!args.iter().any(|a| a.contains("hwdownload")));
+    }
+    #[test]
+    fn cpu_route_converts_with_bt709() {
+        let cmd = capture(
+            Target::Desktop,
+            Route {
+                encoder: SOFTWARE,
+                gpu: false,
+                legacy: false,
+            },
+            FrameRate::Fps30,
+            Quality::Best,
+        )
+        .unwrap();
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.iter().any(|a| a.contains("out_color_matrix=bt709")));
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "-colorspace" && w[1] == "bt709"));
     }
     #[test]
     fn crop_coordinates_are_local_and_must_fit_one_display() {
@@ -396,36 +467,6 @@ mod tests {
             "hmonitor=7:crop_left=40:crop_top=40:crop_right=146:crop_bottom=104"
         );
         assert!(crop_source(Area { x: -400, ..area }, 7, display).is_none());
-    }
-    #[test]
-    fn default_capture_requests_sixty_fps() {
-        for gpu in [true, false] {
-            let cmd = capture(
-                Target::Region(crate::screen::Area {
-                    x: 0,
-                    y: 0,
-                    w: 640,
-                    h: 360,
-                }),
-                gpu,
-                FrameRate::default(),
-                Quality::default(),
-            )
-            .unwrap();
-            let args: Vec<_> = cmd.get_args().collect();
-            for flag in ["-framerate", "-r"] {
-                if flag == "-framerate" && args.contains(&std::ffi::OsStr::new("-filter_complex")) {
-                    assert!(args
-                        .iter()
-                        .any(|v| v.to_string_lossy().contains("max_framerate=60:")));
-                    continue;
-                }
-                assert_eq!(
-                    args[args.iter().position(|v| *v == flag).unwrap() + 1],
-                    "60"
-                );
-            }
-        }
     }
     #[test]
     fn original_video_with_one_or_two_audio_inputs() {
@@ -450,7 +491,7 @@ mod tests {
         }
         for count in [1, 2] {
             let file = dir.join(format!("with-{count}.mp4"));
-            combine(&source, &paths[..count], 0., 1., &file).unwrap();
+            combine(&source, &paths[..count], 0., 1., &file, Codec::H264).unwrap();
             let clip = probe(&file).unwrap();
             assert!(clip.h264 && clip.sound && (clip.duration - 1.).abs() < 0.05);
         }

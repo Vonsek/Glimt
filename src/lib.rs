@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod editor;
+pub mod encode;
 mod hdr;
 pub mod media;
 pub mod plan;

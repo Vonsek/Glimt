@@ -1,4 +1,7 @@
-use crate::plan::SizeLimit;
+use crate::{
+    encode::{best, Codec, Encoder, SOFTWARE},
+    plan::SizeLimit,
+};
 use std::{
     fs,
     os::windows::process::CommandExt,
@@ -55,83 +58,106 @@ pub fn run(cmd: &mut Command) -> Outcome<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default, Clone)]
 pub struct Clip {
     pub fps: f64,
     pub duration: f64,
     pub sound: bool,
     pub h264: bool,
+    pub codec: String,
+    pub width: u32,
+    pub height: u32,
 }
 
 pub fn probe(file: &Path) -> Outcome<Clip> {
     let out = run(command("ffprobe.exe")?
         .args([
             "-show_entries",
-            "format=duration:stream=codec_type,codec_name,avg_frame_rate",
+            "format=duration:stream=codec_type,codec_name,avg_frame_rate,width,height",
             "-of",
-            "default=nw=1:nk=1",
+            "compact=p=0",
         ])
         .arg(file))?;
-    let duration = out
-        .lines()
-        .find_map(|s| s.parse::<f64>().ok())
-        .filter(|d| d.is_finite() && *d > 0.)
-        .ok_or("Could not read the video duration.")?;
-    if !out.lines().any(|s| s == "video") {
+    let mut clip = Clip::default();
+    let mut video = false;
+    // One line per stream, plus one for the container: key=value pairs separated by '|'.
+    for line in out.lines() {
+        let fields: Vec<(&str, &str)> = line.split('|').filter_map(|f| f.split_once('=')).collect();
+        let get = |k: &str| fields.iter().find(|(key, _)| *key == k).map(|(_, v)| *v);
+        match get("codec_type") {
+            Some("video") if !video => {
+                video = true;
+                clip.codec = get("codec_name").unwrap_or_default().to_owned();
+                clip.width = get("width").and_then(|v| v.parse().ok()).unwrap_or(0);
+                clip.height = get("height").and_then(|v| v.parse().ok()).unwrap_or(0);
+                if let Some((n, d)) = get("avg_frame_rate").and_then(|v| v.split_once('/')) {
+                    if let (Ok(n), Ok(d)) = (n.parse::<f64>(), d.parse::<f64>()) {
+                        if d > 0. && (n / d).is_finite() && n / d > 0. {
+                            clip.fps = n / d;
+                        }
+                    }
+                }
+            }
+            Some("audio") => clip.sound = true,
+            Some(_) => {}
+            None => {
+                if let Some(d) = get("duration").and_then(|v| v.parse::<f64>().ok()) {
+                    if d.is_finite() && d > 0. {
+                        clip.duration = d;
+                    }
+                }
+            }
+        }
+    }
+    if !video {
         return Err("No video stream.".into());
     }
-    Ok(Clip {
-        fps: out
-            .lines()
-            .find_map(|s| {
-                let (n, d) = s.split_once('/')?;
-                let rate = n.parse::<f64>().ok()? / d.parse::<f64>().ok()?;
-                (rate.is_finite() && rate > 0.).then_some(rate)
-            })
-            .ok_or("Could not read the video frame rate.")?,
-        duration,
-        sound: out.lines().any(|s| s == "audio"),
-        h264: out.lines().any(|s| s == "h264"),
-    })
+    if clip.duration <= 0. {
+        return Err("Could not read the video duration.".into());
+    }
+    if clip.fps <= 0. {
+        return Err("Could not read the video frame rate.".into());
+    }
+    clip.h264 = clip.codec == "h264";
+    Ok(clip)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preset {
-    Discord,
-    Av1,
+    /// H.264 MP4 under a size limit. Plays everywhere, including Discord previews.
+    Share,
     Gif,
 }
 
 pub fn export(input: &Path, mode: Preset) -> Outcome<PathBuf> {
-    export_with_limit(input, mode, SizeLimit::default())
+    export_with_limit(input, mode, SizeLimit::default(), &[SOFTWARE])
 }
-pub fn export_with_limit(input: &Path, mode: Preset, limit: SizeLimit) -> Outcome<PathBuf> {
+pub fn export_with_limit(
+    input: &Path,
+    mode: Preset,
+    limit: SizeLimit,
+    encoders: &[Encoder],
+) -> Outcome<PathBuf> {
     let clip = probe(input)?;
-    if mode == Preset::Discord
-        && clip.h264
-        && fs::metadata(input).map_err(io)?.len() <= limit.bytes()
+    if mode == Preset::Share && clip.h264 && fs::metadata(input).map_err(io)?.len() <= limit.bytes()
     {
         return Ok(input.to_owned());
     }
     let ext = match mode {
         Preset::Gif => "gif".to_owned(),
-        Preset::Discord => format!("{}MB.mp4", limit.mb()),
-        Preset::Av1 => format!("AV1.{}MB.mp4", limit.mb()),
+        Preset::Share => format!("{}MB.mp4", limit.mb()),
     };
     let dest = input.with_extension(&ext);
     if dest.exists() {
-        return Err(format!("File already exists.\n{}", dest.display()));
+        return Ok(dest);
     }
     let tmp = input.with_extension(format!("part.{ext}"));
     if tmp.exists() {
-        return Err(format!(
-            "Export in progress or interrupted.\n{}",
-            tmp.display()
-        ));
+        fs::remove_file(&tmp).map_err(io)?;
     }
     let result = match mode {
         Preset::Gif => make_gif(input, &tmp),
-        Preset::Discord | Preset::Av1 => compress(input, &tmp, &clip, mode == Preset::Av1, limit),
+        Preset::Share => compress(input, &tmp, &clip, limit, encoders),
     }
     .and_then(|_| fs::rename(&tmp, &dest).map_err(io));
     if result.is_err() && tmp.exists() {
@@ -143,61 +169,31 @@ pub fn export_with_limit(input: &Path, mode: Preset, limit: SizeLimit) -> Outcom
 fn make_gif(input: &Path, tmp: &Path) -> Outcome<()> {
     // Per-frame palettes keep memory bounded even for long recordings.
     run(encoder()?.arg("-i").arg(input).args(["-an","-filter_complex",
-        "[0:v]fps=12,scale=w='min(iw,800)':h='min(ih,600)':force_original_aspect_ratio=decrease:flags=bicubic,split[a][b];[a]palettegen=stats_mode=single:max_colors=192[p];[b][p]paletteuse=new=1:dither=bayer:bayer_scale=3",
+        "[0:v]fps=15,scale=w='min(iw,960)':h='min(ih,720)':force_original_aspect_ratio=decrease:flags=lanczos,split[a][b];[a]palettegen=stats_mode=single:max_colors=256[p];[b][p]paletteuse=new=1:dither=sierra2_4a",
         "-loop","0"]).arg(tmp))?;
     Ok(())
 }
 
-fn compress(input: &Path, tmp: &Path, source: &Clip, av1: bool, limit: SizeLimit) -> Outcome<()> {
-    let mut gpu = true;
+fn compress(
+    input: &Path,
+    tmp: &Path,
+    source: &Clip,
+    limit: SizeLimit,
+    encoders: &[Encoder],
+) -> Outcome<()> {
+    let hardware = best(encoders, Codec::H264).filter(|e| e.hardware());
+    let mut choice = hardware.unwrap_or(SOFTWARE);
     for attempt in 0..3 {
         let b = limit.budget(source.duration, source.sound, attempt)?;
         let fps = source.fps.min(f64::from(b.fps));
-        let vf=format!("fps={fps},scale=w='min(iw,{})':h='min(ih,{})':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1,format=yuv420p",b.width,b.height);
-        let encode = |gpu: bool| -> Outcome<()> {
+        let vf = format!(
+            "fps={fps},scale=w='min(iw,{})':h='min(ih,{})':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos:out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p",
+            b.width, b.height
+        );
+        let encode = |e: Encoder| -> Outcome<()> {
             let mut cmd = encoder()?;
             cmd.arg("-i").arg(input).args(["-map", "0:v:0", "-vf", &vf]);
-            if gpu {
-                cmd.args([
-                    "-c:v",
-                    if av1 { "av1_nvenc" } else { "h264_nvenc" },
-                    "-preset",
-                    "p7",
-                    "-tune",
-                    "hq",
-                    "-multipass",
-                    "fullres",
-                    "-rc",
-                    "vbr",
-                    "-rc-lookahead",
-                    "32",
-                    "-bf",
-                    "3",
-                    "-temporal-aq",
-                    "1",
-                ]);
-            } else if av1 {
-                cmd.args([
-                    "-c:v",
-                    "libaom-av1",
-                    "-cpu-used",
-                    "7",
-                    "-row-mt",
-                    "1",
-                    "-threads",
-                    "8",
-                ]);
-            } else {
-                cmd.args(["-c:v", "libx264", "-preset", "medium"]);
-            }
-            cmd.args([
-                "-b:v",
-                &b.video.to_string(),
-                "-maxrate",
-                &(b.video * 2).to_string(),
-                "-bufsize",
-                &(b.video * 2).to_string(),
-            ]);
+            cmd.args(e.bitrate_args(b.video));
             if b.audio > 0 {
                 cmd.args([
                     "-map",
@@ -213,12 +209,12 @@ fn compress(input: &Path, tmp: &Path, source: &Clip, av1: bool, limit: SizeLimit
             run(cmd.args(["-movflags", "+faststart"]).arg(tmp))?;
             Ok(())
         };
-        if let Err(first) = encode(gpu) {
-            if !gpu {
+        if let Err(first) = encode(choice) {
+            if !choice.hardware() {
                 return Err(first);
             }
-            gpu = false;
-            encode(false).map_err(|e| format!("{first}\n{e}"))?;
+            choice = SOFTWARE;
+            encode(choice).map_err(|e| format!("{first}\n{e}"))?;
         }
         let bytes = fs::metadata(tmp).map_err(io)?.len();
         if bytes <= limit.bytes() {
