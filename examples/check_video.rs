@@ -93,6 +93,15 @@ fn main() {
     let mut cases = vec![
         ("window", window),
         (
+            "large-region",
+            Target::Region(Area {
+                x: 40,
+                y: 40,
+                w: 3654,
+                h: 2016,
+            }),
+        ),
+        (
             "region",
             Target::Region(Area {
                 x: 40,
@@ -116,6 +125,8 @@ fn main() {
     ];
     if let Some(selected) = std::env::args().nth(1) {
         cases.retain(|(name, _)| *name == selected || (selected == "static" && *name == "window"));
+    } else {
+        cases.retain(|(name, _)| *name != "large-region");
     }
     let sound = Sound {
         desktop: std::env::args().any(|a| a == "--desktop-audio"),
@@ -206,6 +217,12 @@ fn main() {
         let r = target.bounds().unwrap();
         assert!(info.contains(&format!("{},{}", r.w, r.h)));
         assert!(clip.duration > 1.8 && clip.duration < 3.6);
+        if name == "large-region" && rate == FrameRate::Fps60 {
+            assert!(
+                ticks.len() as f64 / clip.duration > 50.,
+                "too many duplicate frames"
+            );
+        }
     }
     unsafe {
         PostMessageW(handle as _, WM_CLOSE, 0, 0);

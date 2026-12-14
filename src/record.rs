@@ -1,7 +1,7 @@
 use crate::{
     audio::{clock, inputs, mix, Apartment, Sound, Track},
     media::{command, encoder, io, probe, run, Outcome},
-    screen::Target,
+    screen::{monitors, Area, Target},
 };
 use std::{
     fs::{self, File},
@@ -27,6 +27,19 @@ impl FrameRate {
     }
 }
 
+fn crop_source(area: Area, id: usize, screen: Area) -> Option<String> {
+    let left = area.x - screen.x;
+    let top = area.y - screen.y;
+    let right = screen.w - left - area.w;
+    let bottom = screen.h - top - area.h;
+    if [left, top, right, bottom].iter().any(|v| *v < 0) {
+        return None;
+    }
+    Some(format!(
+        "hmonitor={id}:crop_left={left}:crop_top={top}:crop_right={right}:crop_bottom={bottom}"
+    ))
+}
+
 fn capture(target: Target, gpu: bool, rate: FrameRate) -> Outcome<Command> {
     let fps = rate.fps().to_string();
     let rect = target.bounds()?;
@@ -35,6 +48,12 @@ fn capture(target: Target, gpu: bool, rate: FrameRate) -> Outcome<Command> {
     let graphics = match target {
         Target::Window { handle, .. } => Some(format!("hwnd={handle}:capture_border=1")),
         Target::Monitor(id) => Some(format!("hmonitor={id}")),
+        Target::Region(area) if gpu => monitors().into_iter().find_map(|(target, _)| {
+            let Target::Monitor(id) = target else {
+                return None;
+            };
+            crop_source(area, id, target.bounds().ok()?)
+        }),
         _ => None,
     };
     if let Some(src) = graphics {
@@ -73,14 +92,14 @@ fn capture(target: Target, gpu: bool, rate: FrameRate) -> Outcome<Command> {
             "h264_nvenc"
         };
         cmd.args([
-            "-c:v", codec, "-preset", "p2", "-tune", "ll", "-rc", "vbr", "-cq", "21", "-b:v", "0",
-            "-bf", "0",
+            "-c:v", codec, "-preset", "p4", "-tune", "hq", "-rc", "constqp", "-qp", "16", "-bf",
+            "0",
         ]);
         if codec == "hevc_nvenc" {
             cmd.args(["-tag:v", "hvc1"]);
         }
     } else {
-        cmd.args(["-c:v", "libx264", "-preset", "ultrafast", "-crf", "20"]);
+        cmd.args(["-c:v", "libx264", "-preset", "ultrafast", "-crf", "16"]);
     }
     cmd.args([
         "-an",
@@ -265,24 +284,68 @@ fn combine(
 mod tests {
     use super::*;
     #[test]
-    fn default_capture_requests_sixty_fps() {
-        let cmd = capture(
-            Target::Region(crate::screen::Area {
-                x: 0,
-                y: 0,
-                w: 640,
-                h: 360,
-            }),
-            true,
-            FrameRate::default(),
-        )
-        .unwrap();
+    fn original_uses_high_quality_capture() {
+        let cmd = capture(Target::Desktop, true, FrameRate::Fps60).unwrap();
         let args: Vec<_> = cmd.get_args().collect();
-        for flag in ["-framerate", "-r"] {
+        for (flag, value) in [
+            ("-rc", "constqp"),
+            ("-qp", "16"),
+            ("-tune", "hq"),
+            ("-preset", "p4"),
+        ] {
             assert_eq!(
                 args[args.iter().position(|v| *v == flag).unwrap() + 1],
-                "60"
+                value
             );
+        }
+    }
+    #[test]
+    fn crop_coordinates_are_local_and_must_fit_one_display() {
+        let display = Area {
+            x: -3840,
+            y: 6,
+            w: 3840,
+            h: 2160,
+        };
+        let area = Area {
+            x: -3800,
+            y: 46,
+            w: 3654,
+            h: 2016,
+        };
+        assert_eq!(
+            crop_source(area, 7, display).unwrap(),
+            "hmonitor=7:crop_left=40:crop_top=40:crop_right=146:crop_bottom=104"
+        );
+        assert!(crop_source(Area { x: -400, ..area }, 7, display).is_none());
+    }
+    #[test]
+    fn default_capture_requests_sixty_fps() {
+        for gpu in [true, false] {
+            let cmd = capture(
+                Target::Region(crate::screen::Area {
+                    x: 0,
+                    y: 0,
+                    w: 640,
+                    h: 360,
+                }),
+                gpu,
+                FrameRate::default(),
+            )
+            .unwrap();
+            let args: Vec<_> = cmd.get_args().collect();
+            for flag in ["-framerate", "-r"] {
+                if flag == "-framerate" && args.contains(&std::ffi::OsStr::new("-filter_complex")) {
+                    assert!(args
+                        .iter()
+                        .any(|v| v.to_string_lossy().contains("max_framerate=60:")));
+                    continue;
+                }
+                assert_eq!(
+                    args[args.iter().position(|v| *v == flag).unwrap() + 1],
+                    "60"
+                );
+            }
         }
     }
     #[test]
