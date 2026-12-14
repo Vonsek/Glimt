@@ -31,8 +31,9 @@ pub fn budget(seconds: f64, audio: bool, attempt: u32) -> Result<Budget, String>
         );
     }
     let (width, height, fps) = match video {
+        10_000_000.. => (1920, 1080, 60),
         3_900_000.. => (1920, 1080, 30),
-        1_500_000.. => (1280, 720, 30),
+        1_150_000.. => (1280, 720, 30),
         650_000.. => (960, 540, 24),
         320_000.. => (768, 432, 20),
         160_000.. => (640, 360, 15),
@@ -50,6 +51,12 @@ pub fn budget(seconds: f64, audio: bool, attempt: u32) -> Result<Budget, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn share_gameplay_at_thirty_fps_and_retain_sixty_for_short_clips() {
+        let long = budget(106.88, true, 0).unwrap();
+        assert_eq!((long.width, long.height, long.fps), (1280, 720, 30));
+        assert_eq!(budget(12., true, 0).unwrap().fps, 60);
+    }
     #[test]
     fn size_cap_includes_audio_and_container() {
         for seconds in [1., 15., 90., 300., 900.] {

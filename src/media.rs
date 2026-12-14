@@ -57,6 +57,7 @@ pub fn run(cmd: &mut Command) -> Outcome<String> {
 
 #[derive(Debug)]
 pub struct Clip {
+    pub fps: f64,
     pub duration: f64,
     pub sound: bool,
     pub h264: bool,
@@ -66,7 +67,7 @@ pub fn probe(file: &Path) -> Outcome<Clip> {
     let out = run(command("ffprobe.exe")?
         .args([
             "-show_entries",
-            "format=duration:stream=codec_type,codec_name",
+            "format=duration:stream=codec_type,codec_name,avg_frame_rate",
             "-of",
             "default=nw=1:nk=1",
         ])
@@ -80,6 +81,14 @@ pub fn probe(file: &Path) -> Outcome<Clip> {
         return Err("No video stream.".into());
     }
     Ok(Clip {
+        fps: out
+            .lines()
+            .find_map(|s| {
+                let (n, d) = s.split_once('/')?;
+                let rate = n.parse::<f64>().ok()? / d.parse::<f64>().ok()?;
+                (rate.is_finite() && rate > 0.).then_some(rate)
+            })
+            .ok_or("Could not read the video frame rate.")?,
         duration,
         sound: out.lines().any(|s| s == "audio"),
         h264: out.lines().any(|s| s == "h264"),
@@ -137,7 +146,8 @@ fn compress(input: &Path, tmp: &Path, source: &Clip, av1: bool) -> Outcome<()> {
     let mut gpu = true;
     for attempt in 0..3 {
         let b = budget(source.duration, source.sound, attempt)?;
-        let vf=format!("fps={},scale=w='min(iw,{})':h='min(ih,{})':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1,format=yuv420p",b.fps,b.width,b.height);
+        let fps = source.fps.min(f64::from(b.fps));
+        let vf=format!("fps={fps},scale=w='min(iw,{})':h='min(ih,{})':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1,format=yuv420p",b.width,b.height);
         let encode = |gpu: bool| -> Outcome<()> {
             let mut cmd = encoder()?;
             cmd.arg("-i").arg(input).args(["-map", "0:v:0", "-vf", &vf]);
@@ -146,7 +156,7 @@ fn compress(input: &Path, tmp: &Path, source: &Clip, av1: bool) -> Outcome<()> {
                     "-c:v",
                     if av1 { "av1_nvenc" } else { "h264_nvenc" },
                     "-preset",
-                    "p6",
+                    "p7",
                     "-tune",
                     "hq",
                     "-multipass",

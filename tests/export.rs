@@ -40,6 +40,7 @@ fn export_real_media() {
     println!("{before} -> {after} bytes in {:?}", timer.elapsed());
     assert!(after <= LIMIT && after > 100_000);
     let info = probe(&out).unwrap();
+    assert_eq!(info.fps, 30.);
     assert!(info.sound && (info.duration - 12.).abs() < 0.1);
     assert_eq!(fs::metadata(&large).unwrap().len(), before);
     run(encoder()
